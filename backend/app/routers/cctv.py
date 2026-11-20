@@ -650,7 +650,15 @@ def list_bark_events(limit: int = Query(200, ge=1, le=1000)):
             out.append(e)
         except Exception:
             continue
-    out.reverse()
+    out.reverse()  # newest first
+    # Flag whether the recording segment holding each bark already has a web copy, so
+    # the dashboard can enable/disable its "Ver en video" button (same as /events).
+    seg_cache: dict[str, list[tuple[float, str]]] = {}
+    for e in out:
+        cam = e.get("camera", "garage")
+        if cam not in seg_cache:
+            seg_cache[cam] = _segment_index(cam)
+        e["web_ready"] = _web_ready_for_event(cam, seg_cache[cam], e.get("ts", ""))
     return out
 
 

@@ -385,30 +385,93 @@
       } @else if (events().length === 0) {
         <p class="muted-msg">Aún no hay detecciones registradas.</p>
       } @else {
-        <div class="events-grid">
-          @for (ev of events(); track ev.file) {
-            <div class="event-card">
-              <img class="event-thumb" [src]="eventThumb(ev.file)" alt="Detección" loading="lazy"
-                (click)="openLightbox(eventImg(ev.file))" />
-              <div class="event-meta">
-                <span class="event-cam">{{ camLabel(ev.camera) }}</span>
-                <span class="event-time">{{ formatDateTime(ev.start) }}</span>
-                <span class="event-count"><lucide-icon name="user" [size]="13"></lucide-icon> {{ ev.count }}</span>
-              </div>
-              <button class="event-goto" [disabled]="!ev.web_ready"
-                (click)="openEventInVideo(ev)"
-                [title]="ev.web_ready ? 'Ver este momento en el video' : (isArchived(ev.start) ? 'Grabación archivada (+7 días) — descarga el 4K original' : 'El video aún se está procesando…')">
-                @if (ev.web_ready) {
-                  <lucide-icon name="play" [size]="13"></lucide-icon> Ver en video
-                } @else if (isArchived(ev.start)) {
-                  <lucide-icon name="download" [size]="13"></lucide-icon> Solo 4K
-                } @else {
-                  <lucide-icon name="rotate-cw" [size]="13"></lucide-icon> Procesando…
+        <!-- Barra de búsqueda y filtros -->
+        <div class="dt-toolbar">
+          <div class="dt-search">
+            <lucide-icon name="search" [size]="15"></lucide-icon>
+            <input type="text" placeholder="Buscar cámara, fecha…"
+              [value]="evSearch()" (input)="setEvSearch($any($event.target).value)" />
+          </div>
+          <select class="dt-select" [value]="evCam()" (change)="setEvCam($any($event.target).value)">
+            <option value="">Todas las cámaras</option>
+            @for (c of evCamOptions(); track c) { <option [value]="c">{{ camLabel(c) }}</option> }
+          </select>
+          <select class="dt-select" [value]="evDate()" (change)="setEvDate($any($event.target).value)">
+            <option value="">Todas las fechas</option>
+            @for (d of evDateOptions(); track d) { <option [value]="d">{{ d }}</option> }
+          </select>
+          <select class="dt-select" [value]="evStatus()" (change)="setEvStatus($any($event.target).value)">
+            <option value="">Cualquier video</option>
+            <option value="ready">Listo</option>
+            <option value="processing">Procesando</option>
+            <option value="archived">Archivado (4K)</option>
+          </select>
+        </div>
+
+        @if (evFiltered().length === 0) {
+          <p class="muted-msg">Ninguna detección coincide con los filtros.</p>
+        } @else {
+          <div class="dt-wrap">
+            <table class="dt">
+              <thead>
+                <tr>
+                  <th class="dt-col-img">Imagen</th>
+                  <th>Cámara</th>
+                  <th>Fecha y hora</th>
+                  <th>Personas</th>
+                  <th>Video</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (ev of evPageItems(); track ev.file) {
+                  <tr>
+                    <td class="dt-col-img">
+                      <img class="dt-thumb" [src]="eventThumb(ev.file)" alt="Detección" loading="lazy"
+                        (click)="openLightbox(eventImg(ev.file))" />
+                    </td>
+                    <td>{{ camLabel(ev.camera) }}</td>
+                    <td class="dt-nowrap">{{ formatDateTime(ev.start) }}</td>
+                    <td><span class="dt-count"><lucide-icon name="user" [size]="13"></lucide-icon> {{ ev.count }}</span></td>
+                    <td>
+                      @switch (videoStatus(ev.start, ev.web_ready)) {
+                        @case ('ready')    { <span class="dt-pill ok"><lucide-icon name="check" [size]="12"></lucide-icon> Listo</span> }
+                        @case ('archived') { <span class="dt-pill arch"><lucide-icon name="download" [size]="12"></lucide-icon> Archivado</span> }
+                        @default           { <span class="dt-pill proc"><lucide-icon name="rotate-cw" [size]="12"></lucide-icon> Procesando</span> }
+                      }
+                    </td>
+                    <td>
+                      <button class="dt-btn" [disabled]="!ev.web_ready" (click)="openEventInVideo(ev)"
+                        [title]="ev.web_ready ? 'Ver este momento en el video' : (isArchived(ev.start) ? 'Grabación archivada (+7 días) — descarga el 4K original' : 'El video aún se está procesando…')">
+                        @if (ev.web_ready) {
+                          <lucide-icon name="play" [size]="13"></lucide-icon> Ver en video
+                        } @else if (isArchived(ev.start)) {
+                          <lucide-icon name="download" [size]="13"></lucide-icon> Solo 4K
+                        } @else {
+                          <lucide-icon name="rotate-cw" [size]="13"></lucide-icon> Procesando…
+                        }
+                      </button>
+                    </td>
+                  </tr>
                 }
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Paginador -->
+          <div class="dt-pager">
+            <span class="dt-pageinfo">{{ pageLabel(evPage(), evFiltered().length) }}</span>
+            <div class="dt-pagebtns">
+              <button class="dt-pbtn" [disabled]="evPage() <= 1" (click)="evPrev()" aria-label="Anterior">
+                <lucide-icon name="chevron-left" [size]="16"></lucide-icon>
+              </button>
+              <span class="dt-pagenum">{{ evPage() }} / {{ evTotalPages() }}</span>
+              <button class="dt-pbtn" [disabled]="evPage() >= evTotalPages()" (click)="evNext()" aria-label="Siguiente">
+                <lucide-icon name="chevron-right" [size]="16"></lucide-icon>
               </button>
             </div>
-          }
-        </div>
+          </div>
+        }
       }
     </div>
   }
@@ -437,35 +500,115 @@
       } @else if (barkEvents().length === 0) {
         <p class="muted-msg">Aún no hay ladridos registrados. Cuando tus perros ladren aparecerán aquí con su intensidad y el audio para escucharlos.</p>
       } @else {
-        <div class="bark-list">
-          @for (b of barkEvents(); track b.ts) {
-            <div class="bark-card" [class.above]="b.score >= barkThreshold()">
-              @if (b.img) {
-                <img class="bark-thumb" [src]="barkImg(b.img)" alt="snapshot" loading="lazy"
-                  (click)="openLightbox(barkImg(b.img))" />
-              } @else {
-                <div class="bark-thumb bark-noimg"><lucide-icon name="audio-lines" [size]="22"></lucide-icon></div>
-              }
-              <div class="bark-info">
-                <div class="bark-row1">
-                  <span class="bark-score" [class.hot]="b.score >= barkThreshold()">{{ b.score.toFixed(2) }}</span>
-                  @if (b.person) {
-                    <span class="bark-badge alert"><lucide-icon name="user" [size]="12"></lucide-icon> persona</span>
-                  } @else {
-                    <span class="bark-badge amb">ambiente</span>
-                  }
-                  <span class="event-cam">{{ camLabel(b.camera) }}</span>
-                  <span class="bark-time">{{ formatDateTime(b.start) }}</span>
-                  <button class="event-goto bark-goto" (click)="openBarkInVideo(b)"
-                    title="Ver este momento en el video">
-                    <lucide-icon name="play" [size]="12"></lucide-icon> Ver en video
-                  </button>
-                </div>
-                <audio class="bark-audio" controls preload="none" [src]="barkClip(b.file)"></audio>
-              </div>
-            </div>
-          }
+        <!-- Barra de búsqueda y filtros -->
+        <div class="dt-toolbar">
+          <div class="dt-search">
+            <lucide-icon name="search" [size]="15"></lucide-icon>
+            <input type="text" placeholder="Buscar cámara, fecha…"
+              [value]="bkSearch()" (input)="setBkSearch($any($event.target).value)" />
+          </div>
+          <select class="dt-select" [value]="bkCam()" (change)="setBkCam($any($event.target).value)">
+            <option value="">Todas las cámaras</option>
+            @for (c of bkCamOptions(); track c) { <option [value]="c">{{ camLabel(c) }}</option> }
+          </select>
+          <select class="dt-select" [value]="bkDate()" (change)="setBkDate($any($event.target).value)">
+            <option value="">Todas las fechas</option>
+            @for (d of bkDateOptions(); track d) { <option [value]="d">{{ d }}</option> }
+          </select>
+          <select class="dt-select" [value]="bkType()" (change)="setBkType($any($event.target).value)">
+            <option value="">Persona o ambiente</option>
+            <option value="persona">Con persona</option>
+            <option value="ambiente">Solo ambiente</option>
+          </select>
+          <select class="dt-select" [value]="bkStatus()" (change)="setBkStatus($any($event.target).value)">
+            <option value="">Cualquier video</option>
+            <option value="ready">Listo</option>
+            <option value="processing">Procesando</option>
+            <option value="archived">Archivado (4K)</option>
+          </select>
         </div>
+
+        @if (bkFiltered().length === 0) {
+          <p class="muted-msg">Ningún ladrido coincide con los filtros.</p>
+        } @else {
+          <div class="dt-wrap">
+            <table class="dt">
+              <thead>
+                <tr>
+                  <th class="dt-col-img">Imagen</th>
+                  <th>Intensidad</th>
+                  <th>Cámara</th>
+                  <th>Fecha y hora</th>
+                  <th class="dt-col-audio">Audio</th>
+                  <th>Video</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (b of bkPageItems(); track b.ts) {
+                  <tr [class.bk-above]="b.score >= barkThreshold()">
+                    <td class="dt-col-img">
+                      @if (b.img) {
+                        <img class="dt-thumb" [src]="barkImg(b.img)" alt="snapshot" loading="lazy"
+                          (click)="openLightbox(barkImg(b.img))" />
+                      } @else {
+                        <div class="dt-thumb dt-noimg"><lucide-icon name="audio-lines" [size]="20"></lucide-icon></div>
+                      }
+                    </td>
+                    <td>
+                      <div class="dt-intensity">
+                        <span class="bark-score" [class.hot]="b.score >= barkThreshold()">{{ b.score.toFixed(2) }}</span>
+                        @if (b.person) {
+                          <span class="bark-badge alert"><lucide-icon name="user" [size]="12"></lucide-icon> persona</span>
+                        } @else {
+                          <span class="bark-badge amb">ambiente</span>
+                        }
+                      </div>
+                    </td>
+                    <td>{{ camLabel(b.camera) }}</td>
+                    <td class="dt-nowrap">{{ formatDateTime(b.start) }}</td>
+                    <td class="dt-col-audio">
+                      <audio class="dt-audio" controls preload="none" [src]="barkClip(b.file)"></audio>
+                    </td>
+                    <td>
+                      @switch (videoStatus(b.start, b.web_ready)) {
+                        @case ('ready')    { <span class="dt-pill ok"><lucide-icon name="check" [size]="12"></lucide-icon> Listo</span> }
+                        @case ('archived') { <span class="dt-pill arch"><lucide-icon name="download" [size]="12"></lucide-icon> Archivado</span> }
+                        @default           { <span class="dt-pill proc"><lucide-icon name="rotate-cw" [size]="12"></lucide-icon> Procesando</span> }
+                      }
+                    </td>
+                    <td>
+                      <button class="dt-btn" [disabled]="!b.web_ready" (click)="openBarkInVideo(b)"
+                        [title]="b.web_ready ? 'Ver este momento en el video' : (isArchived(b.start) ? 'Grabación archivada (+7 días) — descarga el 4K original' : 'El video aún se está procesando…')">
+                        @if (b.web_ready) {
+                          <lucide-icon name="play" [size]="13"></lucide-icon> Ver en video
+                        } @else if (isArchived(b.start)) {
+                          <lucide-icon name="download" [size]="13"></lucide-icon> Solo 4K
+                        } @else {
+                          <lucide-icon name="rotate-cw" [size]="13"></lucide-icon> Procesando…
+                        }
+                      </button>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Paginador -->
+          <div class="dt-pager">
+            <span class="dt-pageinfo">{{ pageLabel(bkPage(), bkFiltered().length) }}</span>
+            <div class="dt-pagebtns">
+              <button class="dt-pbtn" [disabled]="bkPage() <= 1" (click)="bkPrev()" aria-label="Anterior">
+                <lucide-icon name="chevron-left" [size]="16"></lucide-icon>
+              </button>
+              <span class="dt-pagenum">{{ bkPage() }} / {{ bkTotalPages() }}</span>
+              <button class="dt-pbtn" [disabled]="bkPage() >= bkTotalPages()" (click)="bkNext()" aria-label="Siguiente">
+                <lucide-icon name="chevron-right" [size]="16"></lucide-icon>
+              </button>
+            </div>
+          </div>
+        }
       }
     </div>
   }

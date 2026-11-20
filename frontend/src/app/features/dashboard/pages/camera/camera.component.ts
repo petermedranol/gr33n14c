@@ -7,6 +7,7 @@ import {
   OnInit,
   TemplateRef,
   ViewChild,
+  computed,
   signal,
   inject,
 } from '@angular/core';
@@ -51,6 +52,7 @@ interface BarkEvent {
   file: string;        // wav clip name
   img: string;         // snapshot name ('' if none)
   start: string;       // ISO datetime
+  web_ready?: boolean; // the segment holding it has a browser-playable copy
 }
 
 // ─── Camera selector type ────────────────────────────────────────────────────
@@ -767,6 +769,105 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   eventThumb(file: string): string {
     return `${this.api}/api/cctv/events/img/${file}?thumb=1`;
   }
+
+  // ─── Datatables (búsqueda, filtros y paginación) ─────────────────────────────
+  // Eventos y Ladridos comparten la misma tabla: buscador de texto, filtro por
+  // cámara, por fecha y por estado del video, con paginado (5 por página, los más
+  // recientes al inicio — el backend ya los devuelve ordenados así).
+  readonly pageSize = 5;
+
+  /** Disponibilidad del video de un momento: listo / archivado (solo 4K) / procesando. */
+  videoStatus(startISO: string, webReady?: boolean): 'ready' | 'archived' | 'processing' {
+    if (webReady) return 'ready';
+    if (this.isArchived(startISO)) return 'archived';
+    return 'processing';
+  }
+
+  /** Etiqueta de un rango de páginas: "6–10 de 76". */
+  pageLabel(page: number, total: number): string {
+    if (total === 0) return '0 de 0';
+    const from = (page - 1) * this.pageSize + 1;
+    const to = Math.min(page * this.pageSize, total);
+    return `${from}–${to} de ${total}`;
+  }
+
+  // ── Eventos ──
+  evSearch = signal('');
+  evCam    = signal('');   // '' = todas
+  evDate   = signal('');   // '' = todas
+  evStatus = signal('');   // '' | ready | archived | processing
+  evPage   = signal(1);
+
+  evCamOptions  = computed(() => Array.from(new Set(this.events().map((e) => e.camera))));
+  evDateOptions = computed(() => Array.from(new Set(this.events().map((e) => e.start.slice(0, 10)))));
+
+  evFiltered = computed(() => {
+    const term = this.evSearch().toLowerCase().trim();
+    const cam = this.evCam(), date = this.evDate(), status = this.evStatus();
+    return this.events().filter((e) => {
+      if (cam && e.camera !== cam) return false;
+      if (date && !e.start.startsWith(date)) return false;
+      if (status && this.videoStatus(e.start, e.web_ready) !== status) return false;
+      if (term) {
+        const hay = `${this.camLabel(e.camera)} ${this.formatDateTime(e.start)} ${e.count}`.toLowerCase();
+        if (!hay.includes(term)) return false;
+      }
+      return true;
+    });
+  });
+  evTotalPages = computed(() => Math.max(1, Math.ceil(this.evFiltered().length / this.pageSize)));
+  evPageItems  = computed(() => {
+    const page = Math.min(this.evPage(), this.evTotalPages());
+    return this.evFiltered().slice((page - 1) * this.pageSize, page * this.pageSize);
+  });
+
+  setEvSearch(v: string): void { this.evSearch.set(v); this.evPage.set(1); }
+  setEvCam(v: string):    void { this.evCam.set(v);    this.evPage.set(1); }
+  setEvDate(v: string):   void { this.evDate.set(v);   this.evPage.set(1); }
+  setEvStatus(v: string): void { this.evStatus.set(v); this.evPage.set(1); }
+  evPrev(): void { this.evPage.set(Math.max(1, this.evPage() - 1)); }
+  evNext(): void { this.evPage.set(Math.min(this.evTotalPages(), this.evPage() + 1)); }
+
+  // ── Ladridos ──
+  bkSearch = signal('');
+  bkCam    = signal('');   // '' = todas
+  bkDate   = signal('');   // '' = todas
+  bkStatus = signal('');   // '' | ready | archived | processing
+  bkType   = signal('');   // '' | persona | ambiente
+  bkPage   = signal(1);
+
+  bkCamOptions  = computed(() => Array.from(new Set(this.barkEvents().map((b) => b.camera))));
+  bkDateOptions = computed(() => Array.from(new Set(this.barkEvents().map((b) => b.start.slice(0, 10)))));
+
+  bkFiltered = computed(() => {
+    const term = this.bkSearch().toLowerCase().trim();
+    const cam = this.bkCam(), date = this.bkDate(), status = this.bkStatus(), type = this.bkType();
+    return this.barkEvents().filter((b) => {
+      if (cam && b.camera !== cam) return false;
+      if (date && !b.start.startsWith(date)) return false;
+      if (status && this.videoStatus(b.start, b.web_ready) !== status) return false;
+      if (type === 'persona' && !b.person) return false;
+      if (type === 'ambiente' && b.person) return false;
+      if (term) {
+        const hay = `${this.camLabel(b.camera)} ${this.formatDateTime(b.start)} ${b.score} ${b.person ? 'persona' : 'ambiente'}`.toLowerCase();
+        if (!hay.includes(term)) return false;
+      }
+      return true;
+    });
+  });
+  bkTotalPages = computed(() => Math.max(1, Math.ceil(this.bkFiltered().length / this.pageSize)));
+  bkPageItems  = computed(() => {
+    const page = Math.min(this.bkPage(), this.bkTotalPages());
+    return this.bkFiltered().slice((page - 1) * this.pageSize, page * this.pageSize);
+  });
+
+  setBkSearch(v: string): void { this.bkSearch.set(v); this.bkPage.set(1); }
+  setBkCam(v: string):    void { this.bkCam.set(v);    this.bkPage.set(1); }
+  setBkDate(v: string):   void { this.bkDate.set(v);   this.bkPage.set(1); }
+  setBkStatus(v: string): void { this.bkStatus.set(v); this.bkPage.set(1); }
+  setBkType(v: string):   void { this.bkType.set(v);   this.bkPage.set(1); }
+  bkPrev(): void { this.bkPage.set(Math.max(1, this.bkPage() - 1)); }
+  bkNext(): void { this.bkPage.set(Math.min(this.bkTotalPages(), this.bkPage() + 1)); }
 
   // ─── Ladridos (bark detection — calibración) ────────────────────────────────
   barkEvents    = signal<BarkEvent[]>([]);
