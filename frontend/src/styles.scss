@@ -1,13 +1,15 @@
 :root {
-  --g-bg:        #121e16;   /* page void (un poco más claro) */
-  --g-surface:   #1d2c23;   /* paneles — gris-verde más claro, buen contraste */
-  --g-surface-2: #2a3c31;   /* tarjetas/items — escalón más claro aún */
-  --g-accent:    #62b83a;   /* logo green */
-  --g-accent-2:  #4e9e2e;
-  --g-text:      #e7f6e7;   /* texto un poco más brillante */
-  --g-muted:     #a6c7b0;   /* texto tenue más legible */
-  --g-danger:    #ff6b6b;
-  --radius:      14px;
+  --g-bg:         #111a15;   /* page void — gris-verde más neutro */
+  --g-surface:    #1b271f;   /* paneles — gris-verde */
+  --g-surface-2:  #273a2e;   /* tarjetas/items — escalón más claro */
+  --g-accent:     #62b83a;   /* verde logo — marca, estado activo, "bueno" */
+  --g-accent-2:   #4e9e2e;   /* verde hover/pressed */
+  --g-contrast:   #2dd4bf;   /* cian/teal — contraste: info, enlaces, foco */
+  --g-contrast-2: #14b8a6;   /* cian hover */
+  --g-text:       #e7f6e7;   /* casi blanco */
+  --g-muted:      #a6c7b0;   /* texto tenue gris-verde */
+  --g-danger:     #ff6b6b;
+  --radius:       14px;
 }
 
 *, *::before, *::after {
@@ -42,6 +44,25 @@ button {
 
 input, textarea, select {
   font-family: inherit;
+}
+
+/* Foco accesible unificado en el color de contraste (cian) */
+:focus-visible {
+  outline: 2px solid var(--g-contrast);
+  outline-offset: 2px;
+}
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+  border-color: var(--g-contrast);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--g-contrast) 30%, transparent);
+}
+
+/* Selección de texto acorde al tema */
+::selection {
+  background: color-mix(in srgb, var(--g-contrast) 35%, transparent);
+  color: var(--g-text);
 }
 
 /* Íconos lucide alineados con el texto */
