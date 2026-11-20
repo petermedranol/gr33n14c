@@ -40,12 +40,12 @@
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 
   &:hover {
-    background: rgba(124, 252, 138, 0.08);
+    background: rgba(95, 191, 63, 0.08);
     color: var(--g-text);
   }
 
   &.active {
-    background: rgba(124, 252, 138, 0.15);
+    background: rgba(95, 191, 63, 0.15);
     border-color: var(--g-accent);
     color: var(--g-accent);
   }
@@ -200,7 +200,7 @@
 
   select {
     background: var(--g-surface-2);
-    border: 1px solid rgba(124, 252, 138, 0.2);
+    border: 1px solid rgba(95, 191, 63, 0.2);
     color: var(--g-text);
     padding: 0.3rem 0.75rem;
     border-radius: 6px;
@@ -239,12 +239,12 @@
   transition: background 0.15s, border-color 0.15s;
 
   &:hover {
-    background: rgba(124, 252, 138, 0.08);
+    background: rgba(95, 191, 63, 0.08);
   }
 
   &.active {
     border-color: var(--g-accent);
-    background: rgba(124, 252, 138, 0.1);
+    background: rgba(95, 191, 63, 0.1);
     color: var(--g-accent);
   }
 }
@@ -308,8 +308,8 @@
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  background: rgba(124, 252, 138, 0.1);
-  border: 1px solid rgba(124, 252, 138, 0.3);
+  background: rgba(95, 191, 63, 0.1);
+  border: 1px solid rgba(95, 191, 63, 0.3);
   color: var(--g-accent);
   padding: 0.4rem 1rem;
   border-radius: 8px;
@@ -320,7 +320,7 @@
   align-self: flex-start;
 
   &:hover {
-    background: rgba(124, 252, 138, 0.18);
+    background: rgba(95, 191, 63, 0.18);
     text-decoration: none;
   }
 }
@@ -989,7 +989,7 @@
   top: -3px;
   width: 3px;
   height: 12px;
-  background: #ffcf33;
+  background: var(--g-accent);   /* persona = verde (acento) */
   border-radius: 1px;
   transform: translateX(-50%);
   cursor: pointer;
@@ -1150,7 +1150,8 @@
 .bark-audio { width: 100%; height: 32px; }
 
 /* Marca de ladrido en la barra de tiempo (azul, distinta del amarillo de personas) */
-.pc-marker.bark { background: #3aa0ff; }
+/* ladrido = blanco (distinto del verde de persona), dentro de la paleta */
+.pc-marker.bark { background: #cfd6da; }
 .pc-marker.bark:hover { background: #fff; }
 
 /* Botón "Ver en video" compacto dentro de la tarjeta/costado de ladridos */
@@ -1237,7 +1238,7 @@
     background: var(--g-surface);
     transition: background 0.1s;
   }
-  tbody tr:hover { background: rgba(124, 252, 138, 0.06); }
+  tbody tr:hover { background: rgba(95, 191, 63, 0.06); }
   tbody tr.bk-above { border-left: 3px solid var(--g-accent); }
 }
 .dt-nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -1281,9 +1282,10 @@
   font-weight: 600;
   white-space: nowrap;
 
-  &.ok   { background: rgba(124, 252, 138, 0.15); color: var(--g-accent); }
-  &.proc { background: rgba(255, 193, 76, 0.15);  color: #f0b23c; }
-  &.arch { background: var(--g-surface-2);         color: var(--g-muted); }
+  /* Paleta verde/gris/blanco: listo = verde; procesando y archivado = gris. */
+  &.ok   { background: color-mix(in srgb, var(--g-accent) 16%, transparent); color: var(--g-accent); }
+  &.proc { background: rgba(255, 255, 255, 0.07);  color: var(--g-muted); }
+  &.arch { background: transparent; color: var(--g-muted); box-shadow: inset 0 0 0 1px var(--g-surface-2); }
 }
 
 /* Botón de acción "Ver en video" */
@@ -1336,7 +1338,7 @@
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s;
 
-  &:hover:not(:disabled) { background: rgba(124, 252, 138, 0.1); border-color: var(--g-accent); }
+  &:hover:not(:disabled) { background: rgba(95, 191, 63, 0.1); border-color: var(--g-accent); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 

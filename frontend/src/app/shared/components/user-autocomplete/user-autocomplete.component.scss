@@ -34,7 +34,7 @@
   &::placeholder { color: var(--g-muted); opacity: 0.75; }
   &:focus {
     border-color: var(--g-accent);
-    box-shadow: 0 0 0 2px rgba(124, 252, 138, 0.15);
+    box-shadow: 0 0 0 2px rgba(95, 191, 63, 0.15);
   }
   &.uac-input--selected {
     border-color: var(--g-accent-2);
@@ -47,7 +47,7 @@
   right: 0.75rem;
   width: 16px;
   height: 16px;
-  border: 2px solid rgba(124, 252, 138, 0.2);
+  border: 2px solid rgba(95, 191, 63, 0.2);
   border-top-color: var(--g-accent);
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
@@ -108,7 +108,7 @@
 
   &.uac-item--active,
   &:hover {
-    background: rgba(124, 252, 138, 0.08);
+    background: rgba(95, 191, 63, 0.08);
   }
 }
 

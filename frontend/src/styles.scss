@@ -1,15 +1,15 @@
 :root {
-  --g-bg:         #111a15;   /* page void — gris-verde más neutro */
-  --g-surface:    #1b271f;   /* paneles — gris-verde */
-  --g-surface-2:  #273a2e;   /* tarjetas/items — escalón más claro */
-  --g-accent:     #62b83a;   /* verde logo — marca, estado activo, "bueno" */
-  --g-accent-2:   #4e9e2e;   /* verde hover/pressed */
-  --g-contrast:   #2dd4bf;   /* cian/teal — contraste: info, enlaces, foco */
-  --g-contrast-2: #14b8a6;   /* cian hover */
-  --g-text:       #e7f6e7;   /* casi blanco */
-  --g-muted:      #a6c7b0;   /* texto tenue gris-verde */
-  --g-danger:     #ff6b6b;
-  --radius:       14px;
+  /* Paleta: VERDE · GRIS · BLANCO. El verde es el único acento; las superficies
+     son gris neutro (sin tinte verde) y el texto es blanco/gris. */
+  --g-bg:        #17191b;   /* gris neutro oscuro — fondo de página */
+  --g-surface:   #212427;   /* gris — paneles, topbar, sidebar */
+  --g-surface-2: #2d3135;   /* gris más claro — tarjetas, filas, bordes */
+  --g-accent:    #5fbf3f;   /* VERDE — marca, activo, "bueno", acción principal */
+  --g-accent-2:  #4e9e2e;   /* verde hover/pressed */
+  --g-text:      #f4f6f8;   /* BLANCO — texto principal */
+  --g-muted:     #9ca5ad;   /* GRIS claro — texto tenue, labels */
+  --g-danger:    #ff6b6b;   /* rojo — solo alertas/eliminar */
+  --radius:      14px;
 }
 
 *, *::before, *::after {
@@ -46,22 +46,22 @@ input, textarea, select {
   font-family: inherit;
 }
 
-/* Foco accesible unificado en el color de contraste (cian) */
+/* Foco accesible en verde (acento único) */
 :focus-visible {
-  outline: 2px solid var(--g-contrast);
+  outline: 2px solid var(--g-accent);
   outline-offset: 2px;
 }
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
   outline: none;
-  border-color: var(--g-contrast);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--g-contrast) 30%, transparent);
+  border-color: var(--g-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--g-accent) 30%, transparent);
 }
 
 /* Selección de texto acorde al tema */
 ::selection {
-  background: color-mix(in srgb, var(--g-contrast) 35%, transparent);
+  background: color-mix(in srgb, var(--g-accent) 35%, transparent);
   color: var(--g-text);
 }
 
