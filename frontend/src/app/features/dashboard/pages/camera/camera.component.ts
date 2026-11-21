@@ -18,6 +18,7 @@ import Hls from 'hls.js';
 import { environment } from '../../../../../environments/environment';
 import { HeaderService } from '../../../../core/services/header.service';
 import { UserSettingsService } from '../../../../core/services/user-settings.service';
+import { HlsTileComponent } from './hls-tile.component';
 
 // ─── API shapes ─────────────────────────────────────────────────────────────
 
@@ -57,7 +58,17 @@ interface BarkEvent {
 
 // ─── Camera selector type ────────────────────────────────────────────────────
 
-type CameraId = 'greenhouse' | 'garage' | 'patiopapas' | '321' | 'eventos' | 'ladridos';
+type CameraId = 'muro' | 'greenhouse' | 'garage' | 'patiopapas' | '321' | 'eventos' | 'ladridos';
+
+// Tiles shown on the live wall ("Muro"). kind drives how each is rendered:
+//   hls  → live HLS tile (app-hls-tile)   jpeg → greenhouse JPEG refresh
+//   soon → placeholder (Nevería/321 is cloud recordings-only, no live yet)
+interface WallTile {
+  id: CameraId; label: string; icon: string;
+  kind: 'hls' | 'jpeg' | 'soon';
+  hasDetect: boolean;  // has a person/bark detector → show "today" badges
+  hasRec: boolean;     // has stored recordings → show the "grabaciones" action
+}
 
 // IP cameras share the same UI (recordings + detection events + live).
 // PTZ and bark detection are Garage-only.
@@ -75,7 +86,7 @@ interface CameraTab {
 @Component({
   selector: 'app-camera',
   standalone: true,
-  imports: [CommonModule, LucideAngularModule],
+  imports: [CommonModule, LucideAngularModule, HlsTileComponent],
   templateUrl: './camera.component.html',
   styleUrl: './camera.component.scss',
 })
@@ -90,6 +101,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
 
   // ─── Camera tabs ──────────────────────────────────────────────────────────
   tabs: CameraTab[] = [
+    { id: 'muro',       label: 'Muro',        icon: 'layout-dashboard' },
     { id: 'greenhouse', label: 'Invernadero', icon: 'leaf' },
     { id: 'garage',     label: 'Garage',      icon: 'warehouse' },
     { id: 'patiopapas', label: 'Patio Papás', icon: 'house' },
@@ -98,7 +110,16 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
     { id: 'ladridos',   label: 'Ladridos',    icon: 'audio-lines' },
   ];
 
-  activeCamera = signal<CameraId>('greenhouse');
+  // The live wall tiles (Muro). Garage + Patio Papás are live HLS; Invernadero is
+  // the Pi's JPEG refresh; Nevería (321) is cloud recordings-only → "soon".
+  wallTiles: WallTile[] = [
+    { id: 'garage',     label: 'Garage',      icon: 'warehouse', kind: 'hls',  hasDetect: true,  hasRec: true },
+    { id: 'patiopapas', label: 'Patio Papás', icon: 'house',     kind: 'hls',  hasDetect: true,  hasRec: true },
+    { id: 'greenhouse', label: 'Invernadero', icon: 'leaf',      kind: 'jpeg', hasDetect: false, hasRec: false },
+    { id: '321',        label: 'Nevería',     icon: 'cloud',     kind: 'soon', hasDetect: false, hasRec: true },
+  ];
+
+  activeCamera = signal<CameraId>('muro');
 
   // ─── Live feed ────────────────────────────────────────────────────────────
   // Greenhouse (CSI) is a fast local JPEG refresh; Garage (IP) is an HLS stream
@@ -157,7 +178,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       icon: 'camera',
     });
     // Restore the last active tab so a refresh keeps you where you were.
-    this.activate(this.settings.get<CameraId>('cameraTab', 'greenhouse'));
+    this.activate(this.settings.get<CameraId>('cameraTab', 'muro'));
   }
 
   ngAfterViewInit(): void {
@@ -186,7 +207,13 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
     this.activeCamera.set(id);
     this.imgError.set(null);
 
-    if (this.isIpCam(id)) {
+    if (id === 'muro') {
+      // Live wall: the per-tile HLS players self-manage; we just load events/barks
+      // (for the per-camera "today" badges) and the greenhouse JPEG for its tile.
+      this.loadEvents();
+      this.loadBarkEvents();
+      this.startGreenhouse();
+    } else if (this.isIpCam(id)) {
       // The HLS player attaches once the <video> renders (see garageVideo setter).
       this.selectedRecording.set(null);  // don't carry a recording across cameras
       this.videoError.set(false);
@@ -923,8 +950,104 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   onEscape(): void {
     if (this.lightboxImg()) {
       this.closeLightbox();
+    } else if (this.modalCam()) {
+      this.closeCamModal();
     }
   }
+
+  // ─── Muro (live wall) — per-camera "today" badges ───────────────────────────
+  private todayISO(): string {
+    const d = new Date();
+    const p = (n: number) => n.toString().padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  /** Person detections logged today for a camera (wall badge). */
+  personCountToday(cam: string): number {
+    const t = this.todayISO();
+    return this.events().filter((e) => e.camera === cam && e.start.startsWith(t)).length;
+  }
+  /** Barks logged today for a camera (wall badge). */
+  barkCountToday(cam: string): number {
+    const t = this.todayISO();
+    return this.barkEvents().filter((b) => b.camera === cam && b.start.startsWith(t)).length;
+  }
+
+  // ─── Modal por cámara (selector de día → grabaciones / eventos / sonidos) ────
+  modalCam        = signal<string | null>(null);
+  modalDay        = signal<string>('');
+  modalDays       = signal<string[]>([]);
+  modalView       = signal<'recordings' | 'events' | 'barks'>('recordings');
+  modalRecordings = signal<Recording[]>([]);
+  modalSelected   = signal<Recording | null>(null);
+  modalLoading    = signal<boolean>(false);
+  modalError      = signal<string | null>(null);
+
+  openCamModal(cam: string, view: 'recordings' | 'events' | 'barks' = 'recordings'): void {
+    this.modalCam.set(cam);
+    this.modalView.set(view);
+    this.modalSelected.set(null);
+    this.loadModalDays(cam);
+  }
+  closeCamModal(): void {
+    this.modalCam.set(null);
+    this.modalSelected.set(null);
+  }
+  setModalView(v: 'recordings' | 'events' | 'barks'): void {
+    this.modalView.set(v);
+    this.modalSelected.set(null);
+  }
+
+  private loadModalDays(cam: string): void {
+    this.modalError.set(null);
+    this.modalLoading.set(true);
+    this.http.get<string[]>(`${this.api}/api/cctv/${cam}/days`).subscribe({
+      next: (days) => {
+        this.modalDays.set(days);
+        const t = this.todayISO();
+        const day = days.includes(t) ? t : (days[0] ?? '');
+        this.modalDay.set(day);
+        if (day) this.loadModalRecordings(cam, day);
+        else this.modalLoading.set(false);
+      },
+      error: () => { this.modalError.set('No se pudieron cargar las fechas.'); this.modalLoading.set(false); },
+    });
+  }
+  onModalDayChange(ev: Event): void {
+    const day = (ev.target as HTMLSelectElement).value;
+    this.modalDay.set(day);
+    this.modalSelected.set(null);
+    const cam = this.modalCam();
+    if (cam) this.loadModalRecordings(cam, day);
+  }
+  private loadModalRecordings(cam: string, day: string): void {
+    this.modalLoading.set(true);
+    this.modalRecordings.set([]);
+    this.http.get<Recording[]>(`${this.api}/api/cctv/${cam}/recordings?date=${day}`).subscribe({
+      next: (recs) => {
+        this.modalRecordings.set([...recs].sort((a, b) => a.start.localeCompare(b.start)));
+        this.modalLoading.set(false);
+      },
+      error: () => { this.modalError.set('No se pudieron cargar las grabaciones.'); this.modalLoading.set(false); },
+    });
+  }
+  selectModalRec(rec: Recording): void { this.modalSelected.set(rec); }
+
+  /** Events / barks for the modal's camera+day (filtered from loaded lists). */
+  modalEventsList = computed(() => {
+    const cam = this.modalCam(), day = this.modalDay();
+    if (!cam) return [];
+    return this.events().filter((e) => e.camera === cam && e.start.startsWith(day));
+  });
+  modalBarksList = computed(() => {
+    const cam = this.modalCam(), day = this.modalDay();
+    if (!cam) return [];
+    return this.barkEvents().filter((b) => b.camera === cam && b.start.startsWith(day));
+  });
+
+  /** Camera-scoped media URLs for the modal (the global ones use activeCamera()). */
+  modalPlaySrc(name: string): string { return `${this.api}/api/cctv/${this.modalCam()}/play/${name}`; }
+  modalDownloadSrc(name: string): string { return `${this.api}/api/cctv/${this.modalCam()}/file/${name}`; }
 
   formatDateTime(iso: string): string {
     // "2026-11-17T20:24:51" → "17/11 20:24:51"

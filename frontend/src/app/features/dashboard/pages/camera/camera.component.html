@@ -14,6 +14,56 @@
     }
   </ng-template>
 
+  <!-- ─── Muro: todas las cámaras en vivo (estilo VMS) ─── -->
+  @if (activeCamera() === 'muro') {
+    <div class="wall">
+      @for (tile of wallTiles; track tile.id) {
+        <div class="wall-tile" [class.is-soon]="tile.kind === 'soon'">
+          @if (tile.kind === 'hls') {
+            <app-hls-tile [cam]="tile.id"></app-hls-tile>
+          } @else if (tile.kind === 'jpeg') {
+            <div class="tile-media">
+              <img class="tile-img" [src]="imgSrc()" (error)="onImgError()" [alt]="tile.label" />
+            </div>
+          } @else {
+            <div class="tile-media tile-soon">
+              <lucide-icon name="cloud" [size]="30"></lucide-icon>
+              <span>Próximamente</span>
+            </div>
+          }
+
+          <!-- Overlay de iconos sobre el video -->
+          <div class="tile-overlay">
+            <div class="tile-top">
+              <span class="tile-name"><lucide-icon [name]="tile.icon" [size]="14"></lucide-icon> {{ tile.label }}</span>
+              @if (tile.kind === 'soon') {
+                <span class="tile-badge soon">SOON</span>
+              } @else {
+                <span class="tile-badge live">● EN VIVO</span>
+              }
+            </div>
+            <div class="tile-bottom">
+              @if (tile.hasDetect) {
+                <button class="tile-chip" (click)="openCamModal(tile.id, 'events')" title="Personas hoy — ver por día">
+                  <lucide-icon name="user" [size]="13"></lucide-icon> {{ personCountToday(tile.id) }}
+                </button>
+                <button class="tile-chip" (click)="openCamModal(tile.id, 'barks')" title="Sonidos hoy — ver por día">
+                  <lucide-icon name="audio-lines" [size]="13"></lucide-icon> {{ barkCountToday(tile.id) }}
+                </button>
+              }
+              <span class="tile-spacer"></span>
+              @if (tile.hasRec) {
+                <button class="tile-act" (click)="openCamModal(tile.id, 'recordings')" title="Ver grabaciones">
+                  <lucide-icon name="images" [size]="16"></lucide-icon>
+                </button>
+              }
+            </div>
+          </div>
+        </div>
+      }
+    </div>
+  }
+
   <!-- ─── Invernadero: en vivo (ancho completo) ─── -->
   @if (activeCamera() === 'greenhouse') {
     <div class="camera-container">
@@ -610,6 +660,115 @@
           </div>
         }
       }
+    </div>
+  }
+
+  <!-- ─── Modal por cámara: grabaciones / eventos / sonidos por día ─── -->
+  @if (modalCam()) {
+    <div class="cam-modal-backdrop" (click)="closeCamModal()">
+      <div class="cam-modal" (click)="$event.stopPropagation()">
+        <!-- Cabecera: cámara + selector de día -->
+        <div class="cm-head">
+          <h3 class="cm-title"><lucide-icon name="camera" [size]="16"></lucide-icon> {{ camLabel(modalCam()!) }}</h3>
+          @if (modalDays().length > 0) {
+            <div class="cm-day">
+              <label>Día:</label>
+              <select [value]="modalDay()" (change)="onModalDayChange($event)">
+                @for (d of modalDays(); track d) { <option [value]="d">{{ d }}</option> }
+              </select>
+            </div>
+          }
+          <button class="cm-close" (click)="closeCamModal()" aria-label="Cerrar">✕</button>
+        </div>
+
+        <!-- Sub-pestañas -->
+        <div class="cm-tabs">
+          <button class="cm-tab" [class.active]="modalView()==='recordings'" (click)="setModalView('recordings')">
+            <lucide-icon name="images" [size]="14"></lucide-icon> Grabaciones
+          </button>
+          <button class="cm-tab" [class.active]="modalView()==='events'" (click)="setModalView('events')">
+            <lucide-icon name="user" [size]="14"></lucide-icon> Eventos ({{ modalEventsList().length }})
+          </button>
+          <button class="cm-tab" [class.active]="modalView()==='barks'" (click)="setModalView('barks')">
+            <lucide-icon name="audio-lines" [size]="14"></lucide-icon> Sonidos ({{ modalBarksList().length }})
+          </button>
+        </div>
+
+        <!-- Cuerpo -->
+        <div class="cm-body">
+          @if (modalError()) {
+            <p class="error-msg">{{ modalError() }}</p>
+          } @else if (modalLoading()) {
+            <p class="muted-msg">Cargando…</p>
+          } @else {
+            @switch (modalView()) {
+              @case ('recordings') {
+                @if (modalSelected()) {
+                  <div class="cm-player">
+                    @if (modalSelected()!.web_ready) {
+                      <video class="cm-video" controls autoplay [src]="modalPlaySrc(modalSelected()!.name)"></video>
+                    } @else {
+                      <div class="cm-unavailable">
+                        <lucide-icon name="rotate-cw" [size]="20"></lucide-icon>
+                        <p>{{ isArchived(modalSelected()!.start) ? 'Grabación archivada (+7 días) — descarga el original.' : 'El video aún se está procesando…' }}</p>
+                        <a class="dt-btn" [href]="modalDownloadSrc(modalSelected()!.name)" target="_blank" rel="noopener">
+                          <lucide-icon name="download" [size]="14"></lucide-icon> Descargar 4K
+                        </a>
+                      </div>
+                    }
+                    <button class="cm-back" (click)="modalSelected.set(null)">← Volver a la lista</button>
+                  </div>
+                } @else if (modalRecordings().length === 0) {
+                  <p class="muted-msg">Sin grabaciones para este día.</p>
+                } @else {
+                  <ul class="cm-rec-list">
+                    @for (rec of modalRecordings(); track rec.name) {
+                      <li class="cm-rec" (click)="selectModalRec(rec)">
+                        <span class="rec-time">{{ formatTime(rec.start) }}</span>
+                        <span class="dt-pill" [class.ok]="rec.web_ready" [class.proc]="!rec.web_ready">
+                          {{ rec.web_ready ? 'Listo' : 'Procesando' }}
+                        </span>
+                        <span class="cm-rec-size">{{ formatSizeMB(rec.size) }} MB</span>
+                        <lucide-icon name="play" [size]="14"></lucide-icon>
+                      </li>
+                    }
+                  </ul>
+                }
+              }
+              @case ('events') {
+                @if (modalEventsList().length === 0) {
+                  <p class="muted-msg">Sin detecciones de personas este día.</p>
+                } @else {
+                  <div class="cm-grid">
+                    @for (ev of modalEventsList(); track ev.file) {
+                      <div class="cm-ev">
+                        <img [src]="eventThumb(ev.file)" (click)="openLightbox(eventImg(ev.file))" loading="lazy" alt="Detección" />
+                        <span class="cm-ev-time">{{ formatDateTime(ev.start) }}</span>
+                      </div>
+                    }
+                  </div>
+                }
+              }
+              @case ('barks') {
+                @if (modalBarksList().length === 0) {
+                  <p class="muted-msg">Sin sonidos este día.</p>
+                } @else {
+                  <ul class="cm-bark-list">
+                    @for (b of modalBarksList(); track b.ts) {
+                      <li class="cm-bark">
+                        <span class="bark-score" [class.hot]="b.score >= barkThreshold()">{{ b.score.toFixed(2) }}</span>
+                        @if (b.person) { <span class="bark-badge alert">persona</span> } @else { <span class="bark-badge amb">ambiente</span> }
+                        <span class="bark-time">{{ formatDateTime(b.start) }}</span>
+                        <audio controls preload="none" [src]="barkClip(b.file)"></audio>
+                      </li>
+                    }
+                  </ul>
+                }
+              }
+            }
+          }
+        </div>
+      </div>
     </div>
   }
 

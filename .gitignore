@@ -51,7 +51,10 @@ ai/work/
 ai/rec/
 # Recordings / video segments are never source — never commit footage.
 *.mp4
-*.ts
+# HLS transport-stream segments (NOT TypeScript — scope to the segment naming so
+# *.ts source files stay tracked). Live HLS lives under ai/live/ (ignored above).
+seg_*.ts
+**/live/**/*.ts
 # Stray camera snapshots / test captures (private footage).
 _cloud321.jpg
 *_snap.jpg
