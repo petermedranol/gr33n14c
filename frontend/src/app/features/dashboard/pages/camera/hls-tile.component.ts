@@ -1,11 +1,11 @@
 import {
+  AfterViewInit,
   Component,
   ElementRef,
   Input,
   OnDestroy,
   ViewChild,
   signal,
-  inject,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import Hls from 'hls.js';
@@ -51,7 +51,7 @@ import { environment } from '../../../../../environments/environment';
     @keyframes spin { to { transform: rotate(360deg); } }
   `],
 })
-export class HlsTileComponent implements OnDestroy {
+export class HlsTileComponent implements AfterViewInit, OnDestroy {
   private api = environment.apiUrl;
 
   /** Camera id whose HLS stream this tile plays (garage / patiopapas). */
@@ -64,9 +64,14 @@ export class HlsTileComponent implements OnDestroy {
   private video: HTMLVideoElement | null = null;
   private watchdog: ReturnType<typeof setInterval> | null = null;
 
-  @ViewChild('video', { static: true }) set videoRef(ref: ElementRef<HTMLVideoElement>) {
-    if (ref?.nativeElement && !this.video) {
-      this.video = ref.nativeElement;
+  // Non-static query + attach in ngAfterViewInit so the @Input() cam is already
+  // set (a static query resolves before inputs → cam would be undefined).
+  @ViewChild('video') private videoEl?: ElementRef<HTMLVideoElement>;
+
+  ngAfterViewInit(): void {
+    const el = this.videoEl?.nativeElement;
+    if (el && !this.video) {
+      this.video = el;
       this.attach();
     }
   }
