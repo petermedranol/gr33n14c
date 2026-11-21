@@ -255,11 +255,14 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
 
     if (Hls.isSupported()) {
       const hls = new Hls({
-        liveSyncDurationCount: 3,        // target ~3s behind the live edge
-        liveMaxLatencyDurationCount: 8,  // if we fall 8s behind, jump forward
-        maxLiveSyncPlaybackRate: 1.5,    // speed up slightly to catch up vs. stalling
-        maxBufferLength: 30,
-        backBufferLength: 10,
+        // Sit further behind the live edge and buffer more so a flaky source (e.g.
+        // Patio Papás over the WiFi repeater) can hiccup without the view freezing.
+        // Trade-off: ~6 s of latency, fine for monitoring.
+        liveSyncDurationCount: 6,        // target ~6s behind the live edge (6 segments buffered)
+        liveMaxLatencyDurationCount: 12, // only jump forward if we fall 12s behind
+        maxLiveSyncPlaybackRate: 1.2,    // gentle catch-up (less visible speed-up)
+        maxBufferLength: 60,
+        backBufferLength: 30,
       });
       this.hls = hls;
       hls.loadSource(url);
@@ -297,8 +300,9 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       const v = this.liveVideo;
       if (!v) return;
       const liveEdge = this.liveEdgePosition(v);
-      // Snap forward if we've drifted too far behind the live edge.
-      if (liveEdge != null && liveEdge - v.currentTime > 6) {
+      // Snap forward only if we've drifted WAY behind (beyond the ~6s buffer we keep
+      // on purpose); otherwise let the buffer absorb hiccups instead of jumping.
+      if (liveEdge != null && liveEdge - v.currentTime > 15) {
         try { v.currentTime = liveEdge; } catch { /* ignore */ }
       }
       // If currentTime hasn't moved since last check, it's stalled → nudge + resume.

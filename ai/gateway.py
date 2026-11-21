@@ -91,7 +91,7 @@ def ffmpeg_cmd(rtsp: str, width: int, bitrate: str, hls_dir: str) -> list[str]:
         "-vf", f"scale={width}:-2",
         "-c:v", "h264_nvenc", "-preset", "p4", "-b:v", bitrate,
         "-maxrate", maxrate, "-bufsize", bufsize, "-g", "12", "-an",
-        "-f", "hls", "-hls_time", "1", "-hls_list_size", "8",
+        "-f", "hls", "-hls_time", "1", "-hls_list_size", "12",
         "-hls_flags", "delete_segments+independent_segments+omit_endlist",
         "-hls_segment_type", "mpegts",
         "-hls_segment_filename", os.path.join(hls_dir, "seg_%05d.ts"),
