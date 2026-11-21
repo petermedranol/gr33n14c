@@ -16,7 +16,15 @@
 
   <!-- ─── Muro: todas las cámaras en vivo (estilo VMS) ─── -->
   @if (activeCamera() === 'muro') {
-    <div class="wall">
+    <div class="wall-wrap" #wallEl>
+      <div class="wall-bar">
+        <button class="wall-fs-btn" (click)="toggleWallFullscreen()"
+          [title]="wallFullscreen() ? 'Salir de pantalla completa' : 'Pantalla completa'">
+          <lucide-icon [name]="wallFullscreen() ? 'minimize' : 'maximize'" [size]="15"></lucide-icon>
+          {{ wallFullscreen() ? 'Salir' : 'Pantalla completa' }}
+        </button>
+      </div>
+      <div class="wall">
       @for (tile of wallTiles; track tile.id) {
         <div class="wall-tile" [class.is-soon]="tile.kind === 'soon'">
           @if (tile.kind === 'hls') {
@@ -55,12 +63,16 @@
               @if (tile.hasRec) {
                 <button class="tile-act" (click)="openCamModal(tile.id, 'recordings')" title="Ver grabaciones">
                   <lucide-icon name="images" [size]="16"></lucide-icon>
+                  @if (tile.hasDetect && personCountToday(tile.id) > 0) {
+                    <span class="tile-act-badge">{{ personCountToday(tile.id) }}</span>
+                  }
                 </button>
               }
             </div>
           </div>
         </div>
       }
+      </div>
     </div>
   }
 
@@ -706,7 +718,10 @@
                 @if (modalSelected()) {
                   <div class="cm-player">
                     @if (modalSelected()!.web_ready) {
-                      <video class="cm-video" controls autoplay [src]="modalPlaySrc(modalSelected()!.name)"></video>
+                      <app-rec-player class="cm-video"
+                        [src]="modalPlaySrc(modalSelected()!.name)"
+                        [markers]="modalPlayerMarkers()"
+                        [seekTo]="modalSeekSec()"></app-rec-player>
                     } @else {
                       <div class="cm-unavailable">
                         <lucide-icon name="rotate-cw" [size]="20"></lucide-icon>
@@ -744,6 +759,9 @@
                       <div class="cm-ev">
                         <img [src]="eventThumb(ev.file)" (click)="openLightbox(eventImg(ev.file))" loading="lazy" alt="Detección" />
                         <span class="cm-ev-time">{{ formatDateTime(ev.start) }}</span>
+                        <button class="cm-goto" (click)="openModalMomentVideo(ev.start)" title="Ver este momento en el video">
+                          <lucide-icon name="play" [size]="12"></lucide-icon> Ver en video
+                        </button>
                       </div>
                     }
                   </div>
@@ -760,6 +778,9 @@
                         @if (b.person) { <span class="bark-badge alert">persona</span> } @else { <span class="bark-badge amb">ambiente</span> }
                         <span class="bark-time">{{ formatDateTime(b.start) }}</span>
                         <audio controls preload="none" [src]="barkClip(b.file)"></audio>
+                        <button class="cm-goto" (click)="openModalMomentVideo(b.start)" title="Ver este momento en el video">
+                          <lucide-icon name="play" [size]="12"></lucide-icon> Video
+                        </button>
                       </li>
                     }
                   </ul>

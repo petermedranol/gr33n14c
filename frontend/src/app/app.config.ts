@@ -9,7 +9,7 @@ import {
   Plus, Pencil, Save, Check, Search, RefreshCw, LogOut,
   ChevronLeft, ChevronRight, ChevronDown, Cloud,
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, ZoomIn, ZoomOut,
-  MapPin, Route, Square, Pause, Maximize, AudioLines, SlidersHorizontal,
+  MapPin, Route, Square, Pause, Maximize, Minimize, AudioLines, SlidersHorizontal,
   Volume2, VolumeX,
 } from 'lucide-angular';
 
@@ -36,7 +36,7 @@ export const appConfig: ApplicationConfig = {
         Plus, Pencil, Save, Check, Search, RefreshCw, LogOut,
         ChevronLeft, ChevronRight, ChevronDown, Cloud,
         ArrowUp, ArrowDown, ArrowLeft, ArrowRight, ZoomIn, ZoomOut,
-        MapPin, Route, Square, Pause, Maximize, AudioLines, SlidersHorizontal,
+        MapPin, Route, Square, Pause, Maximize, Minimize, AudioLines, SlidersHorizontal,
         Volume2, VolumeX,
       })
     )

@@ -19,6 +19,7 @@ import { environment } from '../../../../../environments/environment';
 import { HeaderService } from '../../../../core/services/header.service';
 import { UserSettingsService } from '../../../../core/services/user-settings.service';
 import { HlsTileComponent } from './hls-tile.component';
+import { RecPlayerComponent, PlayerMarker } from './rec-player.component';
 
 // ─── API shapes ─────────────────────────────────────────────────────────────
 
@@ -86,7 +87,7 @@ interface CameraTab {
 @Component({
   selector: 'app-camera',
   standalone: true,
-  imports: [CommonModule, LucideAngularModule, HlsTileComponent],
+  imports: [CommonModule, LucideAngularModule, HlsTileComponent, RecPlayerComponent],
   templateUrl: './camera.component.html',
   styleUrl: './camera.component.scss',
 })
@@ -973,6 +974,22 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
     return this.barkEvents().filter((b) => b.camera === cam && b.start.startsWith(t)).length;
   }
 
+  // ─── Muro: pantalla completa (toggle) ──────────────────────────────────────
+  @ViewChild('wallEl') wallEl?: ElementRef<HTMLElement>;
+  wallFullscreen = signal<boolean>(false);
+
+  toggleWallFullscreen(): void {
+    const el = this.wallEl?.nativeElement;
+    if (!el) return;
+    if (!document.fullscreenElement) el.requestFullscreen?.();
+    else document.exitFullscreen?.();
+  }
+
+  @HostListener('document:fullscreenchange')
+  onFullscreenChange(): void {
+    this.wallFullscreen.set(document.fullscreenElement === this.wallEl?.nativeElement);
+  }
+
   // ─── Modal por cámara (selector de día → grabaciones / eventos / sonidos) ────
   modalCam        = signal<string | null>(null);
   modalDay        = signal<string>('');
@@ -1031,7 +1048,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       error: () => { this.modalError.set('No se pudieron cargar las grabaciones.'); this.modalLoading.set(false); },
     });
   }
-  selectModalRec(rec: Recording): void { this.modalSelected.set(rec); }
+  selectModalRec(rec: Recording): void { this.modalSeekSec.set(null); this.modalSelected.set(rec); }
 
   /** Events / barks for the modal's camera+day (filtered from loaded lists). */
   modalEventsList = computed(() => {
@@ -1048,6 +1065,40 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   /** Camera-scoped media URLs for the modal (the global ones use activeCamera()). */
   modalPlaySrc(name: string): string { return `${this.api}/api/cctv/${this.modalCam()}/play/${name}`; }
   modalDownloadSrc(name: string): string { return `${this.api}/api/cctv/${this.modalCam()}/file/${name}`; }
+
+  // Second to seek to in the modal player (set when jumping from an event/bark).
+  modalSeekSec = signal<number | null>(null);
+
+  /** From an event/bark: open the recording segment that contains it, at that second. */
+  openModalMomentVideo(startISO: string): void {
+    const t = new Date(startISO).getTime();
+    const rec = this.modalRecordings().find((r) => {
+      const s = new Date(r.start).getTime();
+      return t >= s && t < s + 10 * 60 * 1000;  // 10-min segment window
+    });
+    if (!rec) return;
+    this.modalSeekSec.set(Math.max(0, (t - new Date(rec.start).getTime()) / 1000));
+    this.modalView.set('recordings');
+    this.modalSelected.set(rec);
+  }
+
+  /** Person/bark markers inside the modal's selected recording (for the player). */
+  modalPlayerMarkers = computed<PlayerMarker[]>(() => {
+    const rec = this.modalSelected();
+    if (!rec) return [];
+    const start = new Date(rec.start).getTime();
+    const within = (iso: string) => {
+      const off = (new Date(iso).getTime() - start) / 1000;
+      return off >= 0 && off < 11 * 60;
+    };
+    const evs: PlayerMarker[] = this.modalEventsList()
+      .filter((e) => within(e.start))
+      .map((e) => ({ time: (new Date(e.start).getTime() - start) / 1000, kind: 'person' }));
+    const bks: PlayerMarker[] = this.modalBarksList()
+      .filter((b) => within(b.start))
+      .map((b) => ({ time: (new Date(b.start).getTime() - start) / 1000, kind: 'bark' }));
+    return [...evs, ...bks];
+  });
 
   formatDateTime(iso: string): string {
     // "2026-11-17T20:24:51" → "17/11 20:24:51"

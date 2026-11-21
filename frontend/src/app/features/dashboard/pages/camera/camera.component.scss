@@ -1395,8 +1395,43 @@
   padding: .2rem .5rem; border-radius: 999px; transition: background .12s, color .12s;
   font-variant-numeric: tabular-nums;
 }
-.tile-act { border-radius: 8px; padding: .25rem .45rem; }
+.tile-act { position: relative; border-radius: 8px; padding: .25rem .45rem; }
 .tile-chip:hover, .tile-act:hover { background: var(--g-accent); color: #04140a; }
+
+/* Badge de conteo (p.ej. "7") sobre el icono del tile */
+.tile-act-badge {
+  position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--g-accent); color: #04140a; font-size: .62rem; font-weight: 800;
+  border-radius: 999px; line-height: 1; box-shadow: 0 0 0 2px rgba(0,0,0,.45);
+}
+
+/* Barra y botón de pantalla completa del muro */
+.wall-wrap { display: flex; flex-direction: column; }
+.wall-bar { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+.wall-fs-btn {
+  display: inline-flex; align-items: center; gap: .4rem; cursor: pointer;
+  background: var(--g-surface-2); border: 1px solid transparent; color: var(--g-muted);
+  padding: .35rem .8rem; border-radius: 8px; font-size: .82rem; font-weight: 600;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.wall-fs-btn:hover { background: rgba(95,191,63,.12); color: var(--g-text); border-color: var(--g-accent); }
+
+/* En pantalla completa: la rejilla llena la pantalla */
+.wall-wrap:fullscreen { background: var(--g-bg); padding: 10px; }
+.wall-wrap:fullscreen .wall { flex: 1; height: calc(100% - 44px); grid-auto-rows: 1fr; }
+.wall-wrap:fullscreen .wall-tile { aspect-ratio: auto; height: 100%; }
+
+/* Botón "Ver en video" dentro del modal (eventos/sonidos) */
+.cm-goto {
+  display: inline-flex; align-items: center; gap: .3rem; cursor: pointer;
+  background: var(--g-surface); border: 1px solid var(--g-surface-2); color: var(--g-accent);
+  padding: .2rem .5rem; border-radius: 6px; font-size: .72rem; font-weight: 600;
+  transition: background .12s, color .12s;
+}
+.cm-goto:hover { background: var(--g-accent); color: #04140a; }
+.cm-ev .cm-goto { width: 100%; justify-content: center; }
+.cm-bark .cm-goto { margin-left: .2rem; }
 
 /* ─── Modal por cámara (grabaciones / eventos / sonidos por día) ────────────── */
 .cam-modal-backdrop {
@@ -1441,7 +1476,7 @@
 .cm-rec lucide-icon { color: var(--g-accent); }
 
 .cm-player { display: flex; flex-direction: column; gap: .6rem; }
-.cm-video { width: 100%; border-radius: 8px; background: #000; max-height: 60vh; }
+.cm-video { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: 62vh; border-radius: 8px; overflow: hidden; background: #000; }
 .cm-unavailable { display: flex; flex-direction: column; align-items: center; gap: .6rem; padding: 2rem 1rem; color: var(--g-muted); text-align: center; }
 .cm-back { align-self: flex-start; background: none; border: none; color: var(--g-accent); cursor: pointer; font-size: .85rem; padding: .2rem 0; }
 
