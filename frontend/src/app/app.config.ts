@@ -11,6 +11,7 @@ import {
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, ZoomIn, ZoomOut,
   MapPin, Route, Square, Pause, Maximize, Minimize, AudioLines, SlidersHorizontal,
   Volume2, VolumeX,
+  Thermometer, Droplets, Gauge, Power, Activity,
 } from 'lucide-angular';
 
 import { routes } from './app.routes';
@@ -38,6 +39,7 @@ export const appConfig: ApplicationConfig = {
         ArrowUp, ArrowDown, ArrowLeft, ArrowRight, ZoomIn, ZoomOut,
         MapPin, Route, Square, Pause, Maximize, Minimize, AudioLines, SlidersHorizontal,
         Volume2, VolumeX,
+        Thermometer, Droplets, Gauge, Power, Activity,
       })
     )
   ]

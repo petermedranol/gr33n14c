@@ -6,14 +6,29 @@ if the compiled Angular frontend is present — serves it as static files.
 Alembic manages the database schema; this module does NOT create tables on startup.
 """
 
+import asyncio
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from app.core.config import settings
-from app.routers import access, auth, camera, cctv, menu, users
+from app.routers import access, auth, camera, cctv, menu, realtime, users
+
+
+# ---------------------------------------------------------------------------
+# Lifespan: run the realtime telemetry broadcaster while the app is alive
+# ---------------------------------------------------------------------------
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(realtime.broadcaster())
+    try:
+        yield
+    finally:
+        task.cancel()
+
 
 # ---------------------------------------------------------------------------
 # Main application instance
@@ -22,6 +37,7 @@ app = FastAPI(
     title="Greeniac",
     version="0.2.0",
     description="Home and greenhouse control — Raspberry Pi 🌱",
+    lifespan=lifespan,
 )
 
 # ---------------------------------------------------------------------------
@@ -45,6 +61,7 @@ app.include_router(cctv.router)
 app.include_router(cctv.ingest_router)
 app.include_router(users.router)
 app.include_router(access.router)
+app.include_router(realtime.router)  # WebSocket /ws/telemetry (before the SPA catch-all)
 
 # ---------------------------------------------------------------------------
 # Serve the compiled Angular frontend (Laravel-style "public" folder)

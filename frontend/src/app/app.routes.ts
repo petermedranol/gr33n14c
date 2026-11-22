@@ -3,6 +3,7 @@ import { LoginComponent } from './features/auth/pages/login/login.component';
 import { ShellComponent } from './features/dashboard/pages/shell/shell.component';
 import { HomeComponent } from './features/dashboard/pages/home/home.component';
 import { CameraComponent } from './features/dashboard/pages/camera/camera.component';
+import { SensorsComponent } from './features/dashboard/pages/sensors/sensors.component';
 import { UsersComponent } from './features/dashboard/pages/users/users.component';
 import { MenusComponent } from './features/dashboard/pages/menus/menus.component';
 import { AccessesComponent } from './features/dashboard/pages/accesses/accesses.component';
@@ -23,6 +24,7 @@ export const routes: Routes = [
     children: [
       { path: 'home', component: HomeComponent },
       { path: 'camera', component: CameraComponent, canActivate: [permissionGuard] },
+      { path: 'sensores', component: SensorsComponent },
       { path: 'users', component: UsersComponent, canActivate: [permissionGuard] },
       { path: 'menus', component: MenusComponent, canActivate: [permissionGuard] },
       { path: 'accesses', component: AccessesComponent, canActivate: [permissionGuard] },
