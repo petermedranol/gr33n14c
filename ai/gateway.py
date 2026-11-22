@@ -46,6 +46,33 @@ TOKEN = os.getenv("GATEWAY_TOKEN", "")
 # Run ffmpeg without a console window (this script runs windowless via pythonw).
 _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+
+def _kill_proc_tree(proc: "subprocess.Popen") -> None:
+    """Kill ffmpeg AND any child it spawned.
+
+    On Windows ``proc.kill()`` only terminates the direct process; if ffmpeg was
+    launched through a launcher/shim it leaves the real ffmpeg orphaned — those
+    orphans pile up over time, holding camera RTSP slots and burning CPU/GPU.
+    ``taskkill /T`` kills the whole tree."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                creationflags=_NOWIN,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        else:
+            proc.kill()
+    except Exception:  # noqa: BLE001 — fall back to a plain kill
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
 # Only these filenames are ever served (no path traversal).
 _NAME_RE = re.compile(r"^(stream\.m3u8|seg_\d{5}\.ts)$")
 
@@ -131,12 +158,12 @@ def run_ffmpeg_forever(cam: dict, hls_dir: str) -> None:
                 if mtime < start:               # this run hasn't produced output yet
                     if now - start > 25:
                         print(f"[{time.strftime('%H:%M:%S')}] {name}: sin señal al arrancar → reiniciando", flush=True)
-                        proc.kill()
+                        _kill_proc_tree(proc)
                         break
                     continue
                 if now - mtime > 30:            # produced, then stopped → hung
                     print(f"[{time.strftime('%H:%M:%S')}] {name}: HLS congelado {int(now - mtime)}s → reiniciando", flush=True)
-                    proc.kill()
+                    _kill_proc_tree(proc)
                     break
             proc.wait()
             print(f"[{time.strftime('%H:%M:%S')}] {name}: ffmpeg terminó (code={proc.returncode}); reintento en 3s", flush=True)
