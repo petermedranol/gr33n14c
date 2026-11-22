@@ -100,8 +100,14 @@ def ffmpeg_cmd(rtsp: str, width: int, bitrate: str, hls_dir: str) -> list[str]:
 
 
 def run_ffmpeg_forever(cam: dict, hls_dir: str) -> None:
-    """Keep a camera's transcode alive; restart it if the camera/network drops it."""
+    """Keep a camera's transcode alive; restart it if the camera/network drops it.
+
+    Besides restarting when ffmpeg *exits*, a watchdog also restarts it when ffmpeg
+    stays alive but *stops producing output* (the HLS playlist goes stale) — e.g. a
+    flaky RTSP link that hangs mid-stream. Without this the live view freezes on the
+    last frame indefinitely."""
     name = cam["name"]
+    m3u8 = os.path.join(hls_dir, "stream.m3u8")
     while True:
         print(f"[{time.strftime('%H:%M:%S')}] {name}: arrancando ffmpeg (NVENC → HLS)…", flush=True)
         try:
@@ -109,6 +115,29 @@ def run_ffmpeg_forever(cam: dict, hls_dir: str) -> None:
                 ffmpeg_cmd(cam["rtsp"], cam["width"], cam["bitrate"], hls_dir),
                 creationflags=_NOWIN,
             )
+            # Watchdog: restart ffmpeg if it hangs. Only judge "stale" once THIS run
+            # has written the playlist (mtime >= start) — otherwise the leftover
+            # playlist from the previous run would look stale and we'd kill ffmpeg
+            # before it even connects (restart loop). ~25s grace to connect; the
+            # -rw_timeout makes ffmpeg exit on its own if the RTSP never delivers.
+            start = time.time()
+            while proc.poll() is None:
+                time.sleep(5)
+                now = time.time()
+                try:
+                    mtime = os.path.getmtime(m3u8)
+                except OSError:
+                    mtime = 0.0
+                if mtime < start:               # this run hasn't produced output yet
+                    if now - start > 25:
+                        print(f"[{time.strftime('%H:%M:%S')}] {name}: sin señal al arrancar → reiniciando", flush=True)
+                        proc.kill()
+                        break
+                    continue
+                if now - mtime > 30:            # produced, then stopped → hung
+                    print(f"[{time.strftime('%H:%M:%S')}] {name}: HLS congelado {int(now - mtime)}s → reiniciando", flush=True)
+                    proc.kill()
+                    break
             proc.wait()
             print(f"[{time.strftime('%H:%M:%S')}] {name}: ffmpeg terminó (code={proc.returncode}); reintento en 3s", flush=True)
         except Exception as exc:  # noqa: BLE001
