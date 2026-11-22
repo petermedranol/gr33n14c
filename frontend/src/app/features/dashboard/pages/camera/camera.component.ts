@@ -103,7 +103,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   // ─── Camera tabs ──────────────────────────────────────────────────────────
   tabs: CameraTab[] = [
     { id: 'muro',       label: 'Muro',        icon: 'layout-dashboard' },
-    { id: 'greenhouse', label: 'Invernadero', icon: 'leaf' },
+    { id: 'greenhouse', label: 'Pecera',      icon: 'leaf' },
     { id: 'garage',     label: 'Garage',      icon: 'warehouse' },
     { id: 'patiopapas', label: 'Patio Papás', icon: 'house' },
     { id: '321',        label: 'Nevería',     icon: 'cloud' },
@@ -116,7 +116,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   wallTiles: WallTile[] = [
     { id: 'garage',     label: 'Garage',      icon: 'warehouse', kind: 'hls',  hasDetect: true,  hasRec: true },
     { id: 'patiopapas', label: 'Patio Papás', icon: 'house',     kind: 'hls',  hasDetect: true,  hasRec: true },
-    { id: 'greenhouse', label: 'Invernadero', icon: 'leaf',      kind: 'jpeg', hasDetect: false, hasRec: false },
+    { id: 'greenhouse', label: 'Pecera',      icon: 'leaf',      kind: 'jpeg', hasDetect: false, hasRec: false },
     { id: '321',        label: 'Nevería',     icon: 'cloud',     kind: 'soon', hasDetect: false, hasRec: true },
   ];
 
@@ -175,7 +175,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   ngOnInit(): void {
     this.header.set({
       title: 'Cámaras en vivo',
-      subtitle: 'Monitoreo en tiempo real · Invernadero y Garage',
+      subtitle: 'Monitoreo en tiempo real · Pecera y Garage',
       icon: 'camera',
     });
     // Restore the last active tab so a refresh keeps you where you were.
@@ -237,17 +237,30 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
 
   // ─── Greenhouse JPEG refresh ───────────────────────────────────────────────
 
+  private greenhouseActive = false;
+
   private startGreenhouse(): void {
-    const url = `${this.api}/api/camera/photo`;
-    this.imgSrc.set(`${url}?t=${Date.now()}`);
-    this.intervalId = setInterval(() => {
-      this.imgSrc.set(`${url}?t=${Date.now()}`);
-    }, 700);
+    this.greenhouseActive = true;
+    this.imgSrc.set(`${this.api}/api/camera/photo?t=${Date.now()}`);
+    // The next frame is requested from onImgLoad/onImgError (chained), never on a
+    // fixed interval — each rpicam capture is ~1s, so a fast interval piles up
+    // requests and locks the camera ("in use by another process").
+  }
+
+  /** Request the next greenhouse frame, but only after the current one settled. */
+  private scheduleGreenhouseFrame(delay: number): void {
+    if (!this.greenhouseActive) return;
+    this.intervalId = setTimeout(() => {
+      if (this.greenhouseActive) {
+        this.imgSrc.set(`${this.api}/api/camera/photo?t=${Date.now()}`);
+      }
+    }, delay);
   }
 
   private clearInterval(): void {
+    this.greenhouseActive = false;
     if (this.intervalId !== null) {
-      clearInterval(this.intervalId);
+      clearTimeout(this.intervalId);
       this.intervalId = null;
     }
   }
@@ -256,10 +269,12 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
 
   onImgLoad(): void {
     this.imgError.set(null);
+    this.scheduleGreenhouseFrame(250);   // next frame shortly after this one loaded
   }
 
   onImgError(): void {
     this.imgError.set('No se pudo cargar la imagen de la cámara.');
+    this.scheduleGreenhouseFrame(1500);  // back off, but keep trying
   }
 
   /** Spinner off once the live video starts playing. */

@@ -31,7 +31,7 @@
             <app-hls-tile [cam]="tile.id"></app-hls-tile>
           } @else if (tile.kind === 'jpeg') {
             <div class="tile-media">
-              <img class="tile-img" [src]="imgSrc()" (error)="onImgError()" [alt]="tile.label" />
+              <img class="tile-img" [src]="imgSrc()" (load)="onImgLoad()" (error)="onImgError()" [alt]="tile.label" />
             </div>
           } @else {
             <div class="tile-media tile-soon">
