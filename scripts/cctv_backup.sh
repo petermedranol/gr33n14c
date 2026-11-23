@@ -43,14 +43,18 @@ for cam in $CAMERAS; do
   # 1) Upload completed originals (skips ones already in R2). The web/ copies are
   #    regenerable from the originals, so uploading them would needlessly inflate
   #    the R2 bill — keep R2 to the originals only.
+  # --bwlimit leaves upstream headroom for the live HLS (garage+patio ≈ 3-4 Mbps):
+  # without it rclone saturates the home uplink and the live view goes black/freezes
+  # for anyone watching remotely. Tune R2_BWLIMIT in the env (e.g. 768k / 1M / 2M).
   rclone copy "$src" "$remote" \
     --min-age 3m \
     --exclude "web/**" \
     --exclude "*.part" \
     --exclude "*.build" \
-    --transfers 4 \
+    --transfers 2 \
     --checkers 8 \
     --retries 3 \
+    --bwlimit "${R2_BWLIMIT:-1M}" \
     --log-level INFO
 
   # 2) Prune remote objects older than this camera's retention window.
