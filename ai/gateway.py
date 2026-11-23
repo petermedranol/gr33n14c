@@ -24,6 +24,7 @@ ffmpeg note: hevc_cuvid (NVDEC) is broken on this box, so decode is on the CPU
 (trivial on 32 cores) and only the H.264 encode uses the GPU.
 """
 
+import glob
 import os
 import re
 import subprocess
@@ -45,6 +46,17 @@ TOKEN = os.getenv("GATEWAY_TOKEN", "")
 
 # Run ffmpeg without a console window (this script runs windowless via pythonw).
 _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _clean_hls_dir(hls_dir: str) -> None:
+    """Remove leftover segments + playlist so each start produces a fresh, gap-free
+    HLS stream (stale files from a previous/overlapping run cause black/garbled video)."""
+    for pattern in ("seg_*.ts", "stream.m3u8"):
+        for old in glob.glob(os.path.join(hls_dir, pattern)):
+            try:
+                os.remove(old)
+            except OSError:
+                pass
 
 
 def _kill_proc_tree(proc: "subprocess.Popen") -> None:
@@ -216,6 +228,7 @@ def main() -> None:
         hls_dir = os.path.join(HERE, "live", cam["name"])
         os.makedirs(hls_dir, exist_ok=True)
         _HLS_DIRS[cam["name"]] = hls_dir
+        _clean_hls_dir(hls_dir)  # fresh start: no stale/leftover segments → no gaps
         print(f"  {cam['name']}: {cam['width']}px {cam['bitrate']} → {hls_dir}", flush=True)
         threading.Thread(target=run_ffmpeg_forever, args=(cam, hls_dir), daemon=True).start()
 
