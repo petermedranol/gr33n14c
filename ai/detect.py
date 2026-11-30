@@ -12,6 +12,7 @@ import datetime
 import os
 import pathlib
 import subprocess
+import threading
 import time
 
 import cv2
@@ -46,6 +47,11 @@ FPS = os.getenv("FPS", "3")          # frames per second to analyse
 WIDTH = int(os.getenv("WIDTH", "960"))   # analysis width (16:9 → height derived)
 IMGSZ = int(os.getenv("IMGSZ", "640"))   # YOLO inference size (bigger = sees farther)
 CONFIRM_FRAMES = int(os.getenv("CONFIRM_FRAMES", "2"))  # frames in a row before alerting
+# If no frame arrives for this long, the RTSP read has frozen (ffmpeg hung on a dead
+# stream with the pipe still open → read() blocks forever, no error). A watchdog kills
+# ffmpeg so the read unblocks and the loop reconnects. This is what keeps detection
+# self-healing instead of silently going mute until someone restarts it by hand.
+FREEZE_TIMEOUT = int(os.getenv("FREEZE_TIMEOUT_SECONDS", "30"))
 EVENT_DIR = pathlib.Path(os.getenv("EVENT_DIR") or pathlib.Path(__file__).with_name("events"))
 PI_EVENTS_URL = os.getenv("PI_EVENTS_URL", "")      # Pi endpoint to push events to
 PI_INGEST_TOKEN = os.getenv("PI_INGEST_TOKEN", "")  # shared secret for that endpoint
@@ -108,6 +114,28 @@ def open_stream() -> subprocess.Popen:
     )
 
 
+def _freeze_watchdog(ctx: dict) -> None:
+    """Kill the ffmpeg proc if no frame arrived for FREEZE_TIMEOUT seconds.
+
+    A hung RTSP read keeps the pipe open with no data forever, so ``read()`` blocks
+    and no exception is ever raised — the detector would go silently mute (exactly
+    what froze it at 18:22). Killing ffmpeg makes ``read()`` return EOF, which the
+    main loop treats as a cut stream and reconnects. Runs in its own daemon thread."""
+    while True:
+        time.sleep(5)
+        proc = ctx.get("proc")
+        if proc is None or proc.poll() is not None:
+            continue  # no live stream to watch (starting up / already reconnecting)
+        if time.time() - ctx["last_frame"] > FREEZE_TIMEOUT:
+            print(f"[{datetime.datetime.now():%H:%M:%S}] stream congelado "
+                  f"({FREEZE_TIMEOUT}s sin frames) → reiniciando", flush=True)
+            ctx["last_frame"] = time.time()  # don't re-kill the next proc immediately
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def main() -> None:
     os.chdir(pathlib.Path(__file__).resolve().parent)  # cwd = ai/ (any launcher)
     guard = singleton.single_instance(SINGLE_PORT)  # noqa: F841  (kept alive)
@@ -127,8 +155,13 @@ def main() -> None:
     streak = 0
     last_beat = time.time()
     preview_path = EVENT_DIR / ("latest.jpg" if CAMERA == "garage" else f"latest_{CAMERA}.jpg")
+    # Shared with the freeze watchdog: the current ffmpeg proc + last frame time.
+    ctx: dict = {"proc": None, "last_frame": time.time()}
+    threading.Thread(target=_freeze_watchdog, args=(ctx,), daemon=True).start()
     while True:
         proc = open_stream()
+        ctx["proc"] = proc
+        ctx["last_frame"] = time.time()  # grace period for ffmpeg to connect
         try:
             while True:
                 raw = proc.stdout.read(FRAME_BYTES)
@@ -136,6 +169,7 @@ def main() -> None:
                     raise RuntimeError("stream terminado/cortado")
                 frame = np.frombuffer(raw, np.uint8).reshape((HEIGHT, WIDTH, 3))
                 frames += 1
+                ctx["last_frame"] = time.time()  # feed the freeze watchdog
 
                 # Save a recent frame so the bot's /foto is instant and does not
                 # open a second camera connection (the camera won't share a stream).
