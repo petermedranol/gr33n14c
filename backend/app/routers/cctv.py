@@ -4,6 +4,13 @@ The Greeniac Raspberry Pi records each IP camera's RTSP stream into dated MP4
 segments on the USB disk (systemd service ``cctv-<camera>``). This router lets the
 frontend browse and play those recordings and fetch a live JPEG snapshot.
 
+Recordings, detection events and bark events are indexed in PostgreSQL (see
+``app.models.cctv``) so listing them is a fast DB query instead of scanning the
+USB disk on every request. The recorder writes segments directly to disk, so a
+periodic reconciler (``reconcile_recordings``) keeps the ``cctv_recordings`` table
+in sync (new segments, web/backed-up flags, retention deletions). Events and barks
+are inserted by the token-authed ingest endpoints.
+
 Endpoints (prefix ``/api/cctv``, all require an authenticated user):
 - GET /cameras                        → configured cameras
 - GET /{camera}/days                  → dates that have recordings
@@ -16,21 +23,27 @@ Endpoints (prefix ``/api/cctv``, all require an authenticated user):
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
+import time
 import urllib.request
-from datetime import datetime
-from urllib.parse import urlsplit, urlunsplit
+from datetime import datetime, timedelta
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import onvif_ptz
 from app.core.config import settings
+from app.core.database import AsyncSessionLocal, get_db
 from app.deps import get_current_user
+from app.models.cctv import BarkEvent, DetectionEvent, Recording
 
 # Footage is sensitive: require a logged-in user for every endpoint.
 router = APIRouter(
@@ -47,7 +60,6 @@ ingest_router = APIRouter(prefix="/api/cctv", tags=["cctv"])
 _EVENT_RE = re.compile(
     r"^(?P<cam>[a-z0-9]+)_(?P<ts>\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.jpg$"
 )
-_EVENTS_LOG = "events.jsonl"
 
 # Camera registry. Extend with more cameras as they are integrated.
 CAMERAS: dict[str, dict] = {
@@ -75,6 +87,57 @@ _TRANSCODE_CHUNK = 64 * 1024
 # .jpg/.mp4 would be served to anyone, bypassing the session check.
 _NO_CACHE = {"Cache-Control": "no-store, private"}
 
+# Image size caps. The detector pushes up to 4K annotated JPEGs over a small WiFi
+# uplink to a weak Pi; the gallery shows the thumb at ~92px and the full at modest
+# size. We resize ONCE on ingest (not on every serve) so the disk + bandwidth cost
+# drops permanently. thumbnail() preserves aspect and never upscales.
+_IMG_FULL_CAP = (1280, 720)   # "full" image capped at 720p
+_IMG_THUMB_CAP = (150, 150)   # thumbnail ~150px (shown ~92px in the grid)
+
+
+def save_image_variants(
+    raw: bytes,
+    full_path: str,
+    thumb_path: str | None = None,
+    full_cap: tuple[int, int] = _IMG_FULL_CAP,
+    thumb_cap: tuple[int, int] = _IMG_THUMB_CAP,
+) -> bool:
+    """Write a size-capped ``full`` JPEG (and optionally a small ``thumb``) from
+    raw upload bytes. Shared by detection events, bark snapshots and avatars.
+
+    Returns True if a thumbnail was written. On any decode/encode error the raw
+    bytes are written to ``full_path`` untouched (no thumb) so an event is never
+    lost to a bad image.
+    """
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            im = ImageOps.exif_transpose(im)  # honour phone orientation
+            im = im.convert("RGB")
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            full = im.copy()
+            full.thumbnail(full_cap)
+            full.save(full_path, "JPEG", quality=80)
+            if thumb_path:
+                os.makedirs(os.path.dirname(thumb_path), exist_ok=True)
+                thumb = im.copy()
+                thumb.thumbnail(thumb_cap)
+                thumb.save(thumb_path, "JPEG", quality=70)
+                return True
+        return False
+    except Exception:  # noqa: BLE001 — never lose the event over a resize failure
+        try:
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            with open(full_path, "wb") as fh:
+                fh.write(raw)
+        except OSError:
+            pass
+        return False
+
+
+def _parse_seg_ts(ts: str) -> datetime:
+    """Parse a ``YYYY-MM-DD_HH-MM-SS`` stamp into a naive datetime."""
+    return datetime.strptime(ts, "%Y-%m-%d_%H-%M-%S")
+
 
 def _camera_or_404(camera: str) -> dict:
     cam = CAMERAS.get(camera)
@@ -94,21 +157,17 @@ def list_cameras():
 
 
 @router.get("/{camera}/days", summary="Dates that have recordings")
-def list_days(camera: str):
+async def list_days(camera: str, db: AsyncSession = Depends(get_db)):
     """Return the list of dates (YYYY-MM-DD) that have recordings, newest first.
 
-    Segments are stored flat in the camera folder; the date is parsed from each
-    filename (garage_YYYY-MM-DD_HH-MM-SS.mp4)."""
+    Pure DB query against the recordings index (kept in sync by the reconciler)."""
     _camera_or_404(camera)
-    base = _camera_dir(camera)
-    if not os.path.isdir(base):
-        return []
-    days = set()
-    for name in os.listdir(base):
-        m = _SEG_RE.match(name)
-        if m:
-            days.add(m.group("ts").split("_")[0])
-    return sorted(days, reverse=True)
+    rows = await db.execute(
+        select(func.distinct(func.date(Recording.start)))
+        .where(Recording.camera == camera)
+        .order_by(func.date(Recording.start).desc())
+    )
+    return [d.isoformat() for (d,) in rows.all() if d is not None]
 
 
 def _r2_backed_up_set() -> set[str]:
@@ -123,35 +182,36 @@ def _r2_backed_up_set() -> set[str]:
 
 
 @router.get("/{camera}/recordings", summary="Segments for a given day")
-def list_recordings(camera: str, date: str = Query(..., description="YYYY-MM-DD")):
-    """Return the recorded segments for ``camera`` on ``date``."""
+async def list_recordings(
+    camera: str,
+    date: str = Query(..., description="YYYY-MM-DD"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the recorded segments for ``camera`` on ``date`` (DB query)."""
     _camera_or_404(camera)
     if not _DATE_RE.match(date):
         raise HTTPException(status_code=400, detail="Fecha inválida (use YYYY-MM-DD).")
-    base = _camera_dir(camera)
-    if not os.path.isdir(base):
-        return []
-    backed = _r2_backed_up_set()  # which segments are already in R2
-    web_dir = os.path.join(base, "web")  # PC-converted H.264 copies
-    items = []
-    for name in sorted(os.listdir(base)):
-        m = _SEG_RE.match(name)
-        if not m or not m.group("ts").startswith(date):
-            continue
-        path = os.path.join(base, name)
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            continue
-        start = datetime.strptime(m.group("ts"), "%Y-%m-%d_%H-%M-%S").isoformat()
-        items.append({
-            "name": name, "date": date, "start": start, "size": size,
-            "backed_up": name in backed,
-            # The PC converts closed segments to a web-friendly H.264 copy; until
-            # that's ready the browser can't play the 4K H.265 original.
-            "web_ready": os.path.isfile(os.path.join(web_dir, name)),
-        })
-    return items
+    day = datetime.strptime(date, "%Y-%m-%d")
+    rows = await db.execute(
+        select(Recording)
+        .where(
+            Recording.camera == camera,
+            Recording.start >= day,
+            Recording.start < day + timedelta(days=1),
+        )
+        .order_by(Recording.start.asc())
+    )
+    return [
+        {
+            "name": r.name,
+            "date": date,
+            "start": r.start.isoformat(),
+            "size": r.size,
+            "backed_up": r.backed_up,
+            "web_ready": r.web_ready,
+        }
+        for r in rows.scalars().all()
+    ]
 
 
 def _resolve_segment(camera: str, name: str) -> str:
@@ -465,6 +525,12 @@ def _events_dir() -> str:
     return settings.CCTV_EVENTS_DIR
 
 
+def _events_thumbs_dir() -> str:
+    d = os.path.join(_events_dir(), "thumbs")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 @ingest_router.post("/events/ingest", summary="Receive a detection event from the detector")
 async def ingest_event(
     image: UploadFile = File(...),
@@ -472,100 +538,86 @@ async def ingest_event(
     ts: str = Form(...),
     count: int = Form(1),
     x_ingest_token: str = Header(default=""),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Store a detection photo + log line. Authenticated with a shared token
-    (the PC detector can't do a browser login)."""
+    """Store a detection photo (full 720p + 150px thumb) and index it in the DB.
+    Authenticated with a shared token (the PC detector can't do a browser login)."""
     if not settings.CCTV_INGEST_TOKEN or x_ingest_token != settings.CCTV_INGEST_TOKEN:
         raise HTTPException(status_code=401, detail="Token de ingesta inválido.")
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}", ts):
         raise HTTPException(status_code=400, detail="ts inválido.")
     cam = re.sub(r"[^a-z0-9]", "", camera.lower()) or "garage"
     name = f"{cam}_{ts}.jpg"
-    path = os.path.join(_events_dir(), name)
-    with open(path, "wb") as fh:
-        fh.write(await image.read())
-    entry = {"camera": cam, "ts": ts, "count": count, "file": name}
-    with open(os.path.join(_events_dir(), _EVENTS_LOG), "a", encoding="utf-8") as log:
-        log.write(json.dumps(entry) + "\n")
+    raw = await image.read()
+    has_thumb = save_image_variants(
+        raw,
+        os.path.join(_events_dir(), name),
+        os.path.join(_events_thumbs_dir(), name),
+    )
+    db.add(DetectionEvent(
+        camera=cam, ts=ts, start=_parse_seg_ts(ts),
+        count=count, file=name, has_thumb=has_thumb,
+    ))
+    await db.commit()
     return {"ok": True, "file": name}
 
 
+_SEGMENT_SECONDS = 600  # recording segments are 10 minutes
+
+
+async def _clip_status_matcher(db: AsyncSession, cameras: set[str]):
+    """Return ``match(camera, start) -> (web_ready, has_clip)`` for an event time:
+
+    - ``has_clip``: a recording segment of that camera covers ``start`` — i.e. the
+      clip still exists on disk (or did when last reconciled). False means the clip
+      is gone (pruned by retention / recorded before the last wipe) and will never
+      come, so the UI must NOT pretend it is "processing".
+    - ``web_ready``: that covering segment has a browser-playable H.264 copy.
+
+    One DB query over the cameras present in the result set (no disk access)."""
+    if not cameras:
+        return lambda camera, start: (False, False)
+    rows = await db.execute(
+        select(Recording.camera, Recording.start, Recording.web_ready)
+        .where(Recording.camera.in_(cameras))
+    )
+    by_cam: dict[str, list[tuple[datetime, bool]]] = {}
+    for cam, start, web_ready in rows.all():
+        by_cam.setdefault(cam, []).append((start, web_ready))
+
+    def match(camera: str, start: datetime) -> tuple[bool, bool]:
+        for s, web_ready in by_cam.get(camera, ()):
+            if s <= start < s + timedelta(seconds=_SEGMENT_SECONDS):
+                return (web_ready, True)
+        return (False, False)
+
+    return match
+
+
 @router.get("/events", summary="Recent detection events (newest first)")
-def list_events(limit: int = Query(100, ge=1, le=500)):
-    """Return the most recent detection events for the dashboard gallery."""
-    log_path = os.path.join(_events_dir(), _EVENTS_LOG)
-    if not os.path.isfile(log_path):
-        return []
-    with open(log_path, encoding="utf-8") as fh:
-        lines = fh.readlines()
-    events = []
-    for line in lines[-limit:]:
-        try:
-            e = json.loads(line)
-            e["start"] = datetime.strptime(e["ts"], "%Y-%m-%d_%H-%M-%S").isoformat()
-            events.append(e)
-        except Exception:
-            continue
-    events.reverse()  # newest first
-    # Flag whether the recording segment holding each event already has a web copy
-    # (so the gallery can enable/disable its "Ver en video" button).
-    seg_cache: dict[str, list[tuple[float, str]]] = {}
+async def list_events(
+    limit: int = Query(100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the most recent detection events for the dashboard gallery (DB query)."""
+    rows = await db.execute(
+        select(DetectionEvent).order_by(DetectionEvent.start.desc()).limit(limit)
+    )
+    events = rows.scalars().all()
+    match = await _clip_status_matcher(db, {e.camera for e in events})
+    out = []
     for e in events:
-        cam = e.get("camera", "garage")
-        if cam not in seg_cache:
-            seg_cache[cam] = _segment_index(cam)
-        e["web_ready"] = _web_ready_for_event(cam, seg_cache[cam], e.get("ts", ""))
-    return events
-
-
-def _segment_index(camera: str) -> list[tuple[float, str]]:
-    """Sorted (start_epoch, filename) for a camera's recorded segments."""
-    base = _camera_dir(camera)
-    out: list[tuple[float, str]] = []
-    if os.path.isdir(base):
-        for n in os.listdir(base):
-            m = _SEG_RE.match(n)
-            if m and m.group("cam") == camera:
-                st = datetime.strptime(m.group("ts"), "%Y-%m-%d_%H-%M-%S").timestamp()
-                out.append((st, n))
-        out.sort()
+        web_ready, has_clip = match(e.camera, e.start)
+        out.append({
+            "camera": e.camera,
+            "ts": e.ts,
+            "count": e.count,
+            "file": e.file,
+            "start": e.start.isoformat(),
+            "web_ready": web_ready,
+            "has_clip": has_clip,
+        })
     return out
-
-
-def _web_ready_for_event(camera: str, segments: list[tuple[float, str]], ev_ts: str) -> bool:
-    """True if the 10-min segment containing the event already has a web H.264 copy."""
-    try:
-        et = datetime.strptime(ev_ts, "%Y-%m-%d_%H-%M-%S").timestamp()
-    except ValueError:
-        return False
-    name = None
-    for st, n in segments:
-        if st <= et < st + 600:
-            name = n
-            break
-        if st > et:
-            break
-    return bool(name) and os.path.isfile(os.path.join(_camera_dir(camera), "web", name))
-
-
-def _event_thumbnail(src: str, name: str) -> str:
-    """Return a cached ~400px JPEG thumbnail for an event image (build once).
-
-    The full annotated frames are ~340 KB; the gallery only needs a small preview,
-    so we serve a tiny thumbnail there and the full image on click. Generated lazily
-    and cached on disk, so it covers old and new events without reprocessing."""
-    tdir = os.path.join(_events_dir(), "thumbs")
-    os.makedirs(tdir, exist_ok=True)
-    tpath = os.path.join(tdir, name)
-    try:
-        if os.path.isfile(tpath) and os.path.getmtime(tpath) >= os.path.getmtime(src):
-            return tpath
-        with Image.open(src) as im:
-            im.thumbnail((400, 400))
-            im.convert("RGB").save(tpath, "JPEG", quality=70)
-        return tpath
-    except Exception:  # noqa: BLE001 — any failure → just serve the full image
-        return src
 
 
 @router.get("/events/img/{name}", summary="A detection event image")
@@ -573,11 +625,14 @@ def get_event_image(name: str, thumb: bool = Query(False, description="Serve a s
     if not _EVENT_RE.match(name):
         raise HTTPException(status_code=400, detail="Nombre inválido.")
     base = os.path.normpath(_events_dir())
+    # Thumbs are generated at ingest and live in events/thumbs/<name>.
+    if thumb:
+        tpath = os.path.normpath(os.path.join(base, "thumbs", name))
+        if tpath.startswith(base + os.sep) and os.path.isfile(tpath):
+            return FileResponse(tpath, media_type="image/jpeg", headers=_NO_CACHE)
     path = os.path.normpath(os.path.join(base, name))
     if not path.startswith(base + os.sep) or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Evento no encontrado.")
-    if thumb:
-        path = _event_thumbnail(path, name)
     return FileResponse(path, media_type="image/jpeg", headers=_NO_CACHE)
 
 
@@ -587,7 +642,6 @@ def get_event_image(name: str, thumb: bool = Query(False, description="Serve a s
 # so you can listen, validate, and tune the alert threshold.
 # ---------------------------------------------------------------------------
 
-_BARK_LOG = "bark.jsonl"
 _BARK_CFG = "bark_config.json"
 _BARK_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
 _BARK_FILE_RE = re.compile(r"^bark_(?:[a-z0-9]+_)?\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.(wav|jpg)$")
@@ -595,6 +649,12 @@ _BARK_FILE_RE = re.compile(r"^bark_(?:[a-z0-9]+_)?\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-
 
 def _bark_dir() -> str:
     d = os.path.join(settings.CCTV_EVENTS_DIR, "bark")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _bark_thumbs_dir() -> str:
+    d = os.path.join(_bark_dir(), "thumbs")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -612,6 +672,7 @@ async def ingest_bark(
     audio: UploadFile = File(...),
     image: UploadFile | None = File(None),
     x_ingest_token: str = Header(default=""),
+    db: AsyncSession = Depends(get_db),
 ):
     if not settings.CCTV_INGEST_TOKEN or x_ingest_token != settings.CCTV_INGEST_TOKEN:
         raise HTTPException(status_code=401, detail="Token de ingesta inválido.")
@@ -623,42 +684,47 @@ async def ingest_bark(
     with open(os.path.join(d, wav_name), "wb") as fh:
         fh.write(await audio.read())
     img_name = ""
+    has_thumb = False
     if image is not None:
         img_name = f"bark_{cam}_{ts}.jpg"
-        with open(os.path.join(d, img_name), "wb") as fh:
-            fh.write(await image.read())
-    entry = {"ts": ts, "camera": cam, "score": round(float(score), 3), "person": int(person),
-             "file": wav_name, "img": img_name}
-    with open(os.path.join(d, _BARK_LOG), "a", encoding="utf-8") as log:
-        log.write(json.dumps(entry) + "\n")
+        has_thumb = save_image_variants(
+            await image.read(),
+            os.path.join(d, img_name),
+            os.path.join(_bark_thumbs_dir(), img_name),
+        )
+    db.add(BarkEvent(
+        camera=cam, ts=ts, start=_parse_seg_ts(ts),
+        score=round(float(score), 3), person=int(person),
+        file=wav_name, img=img_name, has_thumb=has_thumb,
+    ))
+    await db.commit()
     return {"ok": True}
 
 
 @router.get("/bark/events", summary="Recent bark events (newest first)")
-def list_bark_events(limit: int = Query(200, ge=1, le=1000)):
-    log_path = os.path.join(_bark_dir(), _BARK_LOG)
-    if not os.path.isfile(log_path):
-        return []
-    with open(log_path, encoding="utf-8") as fh:
-        lines = fh.readlines()
+async def list_bark_events(
+    limit: int = Query(200, ge=1, le=1000),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = await db.execute(
+        select(BarkEvent).order_by(BarkEvent.start.desc()).limit(limit)
+    )
+    barks = rows.scalars().all()
+    match = await _clip_status_matcher(db, {b.camera for b in barks})
     out = []
-    for line in lines[-limit:]:
-        try:
-            e = json.loads(line)
-            e.setdefault("camera", "garage")  # older entries predate multi-camera
-            e["start"] = datetime.strptime(e["ts"], "%Y-%m-%d_%H-%M-%S").isoformat()
-            out.append(e)
-        except Exception:
-            continue
-    out.reverse()  # newest first
-    # Flag whether the recording segment holding each bark already has a web copy, so
-    # the dashboard can enable/disable its "Ver en video" button (same as /events).
-    seg_cache: dict[str, list[tuple[float, str]]] = {}
-    for e in out:
-        cam = e.get("camera", "garage")
-        if cam not in seg_cache:
-            seg_cache[cam] = _segment_index(cam)
-        e["web_ready"] = _web_ready_for_event(cam, seg_cache[cam], e.get("ts", ""))
+    for b in barks:
+        web_ready, has_clip = match(b.camera, b.start)
+        out.append({
+            "camera": b.camera,
+            "ts": b.ts,
+            "score": b.score,
+            "person": b.person,
+            "file": b.file,
+            "img": b.img,
+            "start": b.start.isoformat(),
+            "web_ready": web_ready,
+            "has_clip": has_clip,
+        })
     return out
 
 
@@ -674,10 +740,15 @@ def get_bark_clip(name: str):
 
 
 @router.get("/bark/img/{name}", summary="A bark event snapshot")
-def get_bark_img(name: str):
+def get_bark_img(name: str, thumb: bool = Query(False, description="Serve a small thumbnail")):
     if not _BARK_FILE_RE.match(name) or not name.endswith(".jpg"):
         raise HTTPException(status_code=400, detail="Nombre inválido.")
     base = os.path.normpath(_bark_dir())
+    # Thumbs are generated at ingest and live in bark/thumbs/<name>.
+    if thumb:
+        tpath = os.path.normpath(os.path.join(base, "thumbs", name))
+        if tpath.startswith(base + os.sep) and os.path.isfile(tpath):
+            return FileResponse(tpath, media_type="image/jpeg", headers=_NO_CACHE)
     path = os.path.normpath(os.path.join(base, name))
     if not path.startswith(base + os.sep) or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Imagen no encontrada.")
@@ -700,3 +771,385 @@ def set_bark_threshold(body: BarkThreshold):
     with open(path, "w", encoding="utf-8") as fh:
         json.dump({"threshold": round(body.threshold, 3)}, fh)
     return {"ok": True, "threshold": round(body.threshold, 3)}
+
+
+# ---------------------------------------------------------------------------
+# Recordings reconciler — keeps the cctv_recordings index in sync with disk.
+#
+# The recorder (systemd cctv-<cam>) writes MP4 segments directly to the USB disk
+# and NEVER notifies the backend; web/<name> copies appear later (PC transcoder)
+# and backed_up flips later (rclone → .r2_index.txt); retention prunes old files.
+# A single periodic task reconciles all of that, so the listing endpoints are pure
+# DB queries and never touch the disk per request.
+# ---------------------------------------------------------------------------
+
+RECONCILE_INTERVAL = 60  # seconds between reconcile passes
+
+
+def _scan_camera_dir(camera: str, backed: set[str]) -> dict[str, dict]:
+    """Scan one camera's recordings dir (blocking — run in a thread).
+
+    Returns ``{name: {start, size, web_ready, backed_up}}``. Raises OSError if the
+    directory is unreadable (e.g. USB unmounted) so the caller can skip that camera
+    without wiping its rows."""
+    base = _camera_dir(camera)
+    web_names: set[str] = set()
+    try:
+        with os.scandir(os.path.join(base, "web")) as it:
+            web_names = {e.name for e in it if e.is_file()}
+    except OSError:
+        pass  # no web/ dir yet is fine; a missing base dir raises below instead
+    desired: dict[str, dict] = {}
+    with os.scandir(base) as it:  # os.scandir caches stat → one syscall per entry
+        for entry in it:
+            m = _SEG_RE.match(entry.name)
+            if not m or m.group("cam") != camera:
+                continue
+            try:
+                size = entry.stat().st_size
+            except OSError:
+                continue
+            desired[entry.name] = {
+                "start": _parse_seg_ts(m.group("ts")),
+                "size": size,
+                "web_ready": entry.name in web_names,
+                "backed_up": entry.name in backed,
+            }
+    return desired
+
+
+async def _reconcile_once() -> None:
+    """One reconcile pass over every camera: insert new segments, update changed
+    size/web_ready/backed_up, delete rows whose file is gone."""
+    backed = await asyncio.to_thread(_r2_backed_up_set)
+    for camera in CAMERAS:
+        try:
+            desired = await asyncio.to_thread(_scan_camera_dir, camera, backed)
+        except OSError:
+            # Dir unreadable (USB unmounted / transient glitch): skip this camera
+            # WITHOUT deleting its rows, so the index survives a mount hiccup.
+            continue
+        async with AsyncSessionLocal() as db:
+            rows = await db.execute(select(Recording).where(Recording.camera == camera))
+            existing = {r.name: r for r in rows.scalars().all()}
+            for name, d in desired.items():
+                r = existing.get(name)
+                if r is None:
+                    db.add(Recording(
+                        camera=camera, name=name, start=d["start"], size=d["size"],
+                        web_ready=d["web_ready"], backed_up=d["backed_up"],
+                    ))
+                elif (r.size != d["size"] or r.web_ready != d["web_ready"]
+                      or r.backed_up != d["backed_up"]):
+                    r.size, r.web_ready, r.backed_up = d["size"], d["web_ready"], d["backed_up"]
+            for name, r in existing.items():
+                if name not in desired:
+                    await db.delete(r)
+            await db.commit()
+
+
+async def reconcile_recordings() -> None:
+    """Background loop: reconcile the recordings index every RECONCILE_INTERVAL."""
+    while True:
+        try:
+            await _reconcile_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — never let one bad pass kill the task
+            pass
+        await asyncio.sleep(RECONCILE_INTERVAL)
+
+
+# ---------------------------------------------------------------------------
+# Camera stream watchdog: alert (Telegram) when a camera stops recording.
+#
+# Signal = freshness of the newest recorded segment on disk. Locally-recorded
+# cameras (the Pi pulls their RTSP) write their current segment continuously, so
+# a dead stream freezes the newest file's mtime within seconds. Cameras pushed
+# from the PC in ~10-min batches (Nevería 321) get a longer threshold so a normal
+# batch gap is not mistaken for an outage.
+#
+# A power cut at the camera site kills the stream → no new segments → alert. This
+# is exactly what was missing the day the Nevería lost power.
+# ---------------------------------------------------------------------------
+
+
+def _newest_segment_mtime(camera: str) -> float | None:
+    """mtime (epoch seconds) of the newest .mp4 segment for a camera, or None if
+    the folder has no segments or is unreadable."""
+    base = os.path.join(settings.CCTV_ROOT, camera)
+    newest: float | None = None
+    try:
+        with os.scandir(base) as it:
+            for entry in it:
+                m = _SEG_RE.match(entry.name)
+                if not m or m.group("cam") != camera:
+                    continue
+                try:
+                    mt = entry.stat().st_mtime
+                except OSError:
+                    continue
+                if newest is None or mt > newest:
+                    newest = mt
+    except OSError:
+        return None
+    return newest
+
+
+def _camwatch_threshold(camera: str) -> int:
+    """Pushed cameras (no local RTSP) need a longer threshold than live ones."""
+    pushed = not CAMERAS.get(camera, {}).get("rtsp")
+    return (settings.CAMWATCH_STALE_SECONDS_PUSHED if pushed
+            else settings.CAMWATCH_STALE_SECONDS)
+
+
+def _human_age(seconds: float) -> str:
+    """Human-readable duration, e.g. 64200s → '17 h 50 min', 300s → '5 min'."""
+    total = max(0, int(seconds))
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    parts = []
+    if days:
+        parts.append(f"{days} d")
+    if hours:
+        parts.append(f"{hours} h")
+    if mins or not parts:
+        parts.append(f"{mins} min")
+    return " ".join(parts)
+
+
+def _send_telegram(text: str) -> None:
+    """Fire-and-forget Telegram alert to every configured chat that is armed
+    (TELEGRAM_CHAT_ID may list several, comma/space separated — e.g. you + the Nevería
+    owners; each chat arms/disarms independently). Uses stdlib urllib so the backend
+    needs no extra dependency; call via asyncio.to_thread. A failure for one chat must
+    never block the others or propagate."""
+    token = settings.TELEGRAM_TOKEN
+    chats = [c.strip() for c in re.split(r"[,\s]+", settings.TELEGRAM_CHAT_ID) if c.strip()]
+    if not token or not chats:
+        return
+    for chat in chats:
+        if not _is_armed(chat):
+            continue
+        data = urlencode({"chat_id": chat, "text": text}).encode()
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=data)
+        try:
+            with urllib.request.urlopen(req, timeout=20):
+                pass
+        except Exception:  # noqa: BLE001 — one bad chat must not stop the rest
+            continue
+
+
+async def camera_watchdog() -> None:
+    """Background loop: alert when a camera stops producing fresh recordings.
+
+    Debounced (CAMWATCH_DEBOUNCE consecutive readings before flipping state) and
+    given a startup grace period so a backend restart during normal operation does
+    not false-alarm — but a camera that is STILL stale after the grace period IS
+    reported, so a restart mid-outage is not silently swallowed."""
+    if not settings.TELEGRAM_TOKEN or not settings.TELEGRAM_CHAT_ID:
+        return  # alerts not configured → don't run the loop at all
+
+    # Which cameras to watch: CAMWATCH_CAMERAS (comma/space separated) filtered to
+    # the known registry; empty setting = all cameras. Default is just "321".
+    _requested = [c.strip() for c in re.split(r"[,\s]+", settings.CAMWATCH_CAMERAS) if c.strip()]
+    watched = [c for c in _requested if c in CAMERAS] if _requested else list(CAMERAS)
+    if not watched:
+        return  # nothing valid to watch → don't run
+
+    await asyncio.sleep(60)  # let recorders + the first reconcile settle
+
+    state: dict[str, dict] = {
+        cam: {"down": False, "down_n": 0, "up_n": 0, "last_alert": 0.0}
+        for cam in watched
+    }
+    debounce = max(1, settings.CAMWATCH_DEBOUNCE)
+    remind = settings.CAMWATCH_REMIND_SECONDS
+
+    while True:
+        try:
+            now = time.time()
+            for cam in watched:
+                mt = await asyncio.to_thread(_newest_segment_mtime, cam)
+                if mt is None:
+                    continue  # never recorded / folder gone → can't judge; skip
+                age = now - mt
+                threshold = _camwatch_threshold(cam)
+                s = state[cam]
+                name = CAMERAS[cam]["name"]
+
+                if age > threshold:
+                    s["down_n"], s["up_n"] = s["down_n"] + 1, 0
+                    if not s["down"] and s["down_n"] >= debounce:
+                        s["down"], s["last_alert"] = True, now
+                        _send_telegram(
+                            f"🔴 Cámara «{name}» SIN SEÑAL\n"
+                            f"No se graba desde hace ~{_human_age(age)}. "
+                            f"Posible corte de luz o caída de red en el sitio.\n"
+                            f"— 321Bot"
+                        )
+                    elif s["down"] and remind and (now - s["last_alert"]) >= remind:
+                        s["last_alert"] = now
+                        _send_telegram(
+                            f"🔴 Cámara «{name}» SIGUE sin señal (~{_human_age(age)} sin grabar).\n"
+                            f"— 321Bot"
+                        )
+                else:
+                    s["up_n"], s["down_n"] = s["up_n"] + 1, 0
+                    if s["down"] and s["up_n"] >= debounce:
+                        s["down"] = False
+                        _send_telegram(
+                            f"🟢 Cámara «{name}» de vuelta — grabando normal otra vez.\n"
+                            f"— 321Bot"
+                        )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — never let one bad pass kill the task
+            pass
+        await asyncio.sleep(max(5, settings.CAMWATCH_INTERVAL))
+
+
+# ---------------------------------------------------------------------------
+# 321Bot command listener: /armar /desarmar /estado over Telegram, so the camera
+# alerts can be silenced (e.g. planned power work at the Nevería) without touching
+# the Pi. The armed flag is persisted so it survives a backend restart and is
+# shared with camera_watchdog above.
+# ---------------------------------------------------------------------------
+
+
+def _camwatch_state_path() -> str:
+    return settings.CAMWATCH_STATE_FILE or os.path.join(os.getcwd(), "camwatch_state.json")
+
+
+def _camwatch_load() -> dict:
+    try:
+        with open(_camwatch_state_path()) as fh:
+            return json.load(fh)
+    except Exception:  # noqa: BLE001 — missing/corrupt file → defaults
+        return {}
+
+
+def _camwatch_save(data: dict) -> None:
+    try:
+        with open(_camwatch_state_path(), "w") as fh:
+            json.dump(data, fh)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _is_armed(chat_id: str) -> bool:
+    """Per-chat switch: alerts are on by default; «desarmar» silences only that chat."""
+    return bool(_camwatch_load().get("armed_chats", {}).get(str(chat_id), True))
+
+
+def _set_armed(chat_id: str, armed: bool) -> None:
+    d = _camwatch_load()
+    d.setdefault("armed_chats", {})[str(chat_id)] = armed
+    _camwatch_save(d)
+
+
+def _camwatch_watched() -> list[str]:
+    req = [c.strip() for c in re.split(r"[,\s]+", settings.CAMWATCH_CAMERAS) if c.strip()]
+    return [c for c in req if c in CAMERAS] if req else list(CAMERAS)
+
+
+def _send_telegram_to(chat_id: str, text: str) -> None:
+    """Reply to a single chat (command responses). Broadcast uses _send_telegram."""
+    token = settings.TELEGRAM_TOKEN
+    if not token:
+        return
+    data = urlencode({"chat_id": chat_id, "text": text}).encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=20):
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_CAMBOT_HELP = (
+    "🤖 321Bot — alertas de la cámara de la Nevería\n"
+    "(puedes escribir con o sin «/»)\n"
+    "estado — ¿alertas activas? y antigüedad de la última grabación\n"
+    "armar — activar alertas\n"
+    "desarmar — silenciar alertas (no aviso si se cae)\n"
+    "ayuda — esta ayuda"
+)
+
+
+def _cambot_status_text(chat_id: str) -> str:
+    lines = ["🟢 Alertas ACTIVAS (este chat)" if _is_armed(chat_id)
+             else "🔕 Alertas SILENCIADAS (este chat)"]
+    now = time.time()
+    for cam in _camwatch_watched():
+        name = CAMERAS[cam]["name"]
+        mt = _newest_segment_mtime(cam)
+        if mt is None:
+            lines.append(f"• {name}: sin grabaciones")
+        else:
+            ok = (now - mt) <= _camwatch_threshold(cam)
+            lines.append(f"• {name}: última grabación hace {_human_age(now - mt)} "
+                         + ("✅" if ok else "⚠️ sin señal"))
+    return "\n".join(lines)
+
+
+def _cambot_handle(text: str, chat_id: str) -> None:
+    t = text.strip()
+    if not t:
+        return
+    # Tolerant: accept with or without a leading "/", and common word variants.
+    word = t.lstrip("/").split()[0].lower().split("@")[0]
+    if word in ("armar", "armado", "arma", "activar", "activa", "activado", "encender", "on"):
+        _set_armed(chat_id, True)
+        _send_telegram_to(chat_id, "🟢 Alertas de cámara ACTIVADAS para este chat.\n"
+                                   "(No afecta a los demás.)\n— 321Bot\n\n"
+                                   + _cambot_status_text(chat_id))
+    elif word in ("desarmar", "desarmado", "desarma", "silenciar", "silencio", "apagar",
+                  "pausar", "off"):
+        _set_armed(chat_id, False)
+        _send_telegram_to(chat_id, "🔕 Alertas de cámara SILENCIADAS para este chat. No te "
+                                   "avisaré si la Nevería se cae hasta que mandes «armar». "
+                                   "Los demás siguen recibiéndolas.\n— 321Bot")
+    elif word in ("estado", "status", "estatus"):
+        _send_telegram_to(chat_id, _cambot_status_text(chat_id))
+    elif word in ("ayuda", "help", "start", "comandos", "menu", "menú"):
+        _send_telegram_to(chat_id, _CAMBOT_HELP)
+    else:
+        _send_telegram_to(chat_id, "No entendí. Comandos:\n\n" + _CAMBOT_HELP)
+
+
+def _cambot_get_updates(offset: int | None) -> dict:
+    token = settings.TELEGRAM_TOKEN
+    params: dict = {"timeout": 30}
+    if offset is not None:
+        params["offset"] = offset
+    url = f"https://api.telegram.org/bot{token}/getUpdates?" + urlencode(params)
+    with urllib.request.urlopen(url, timeout=45) as r:
+        return json.load(r)
+
+
+async def camera_alert_bot() -> None:
+    """Long-poll Telegram for 321Bot commands (/armar /desarmar /estado). Only the
+    configured recipients may command it; the armed flag is shared with the watchdog."""
+    if not settings.TELEGRAM_TOKEN or not settings.TELEGRAM_CHAT_ID:
+        return
+    allowed = {c.strip() for c in re.split(r"[,\s]+", settings.TELEGRAM_CHAT_ID) if c.strip()}
+    offset = _camwatch_load().get("tg_offset")
+    while True:
+        try:
+            resp = await asyncio.to_thread(_cambot_get_updates, offset)
+            for upd in resp.get("result", []):
+                offset = upd["update_id"] + 1
+                d = _camwatch_load(); d["tg_offset"] = offset; _camwatch_save(d)
+                msg = upd.get("message") or {}
+                chat_id = str(msg.get("chat", {}).get("id"))
+                if chat_id not in allowed:
+                    continue  # only configured recipients may command
+                text = msg.get("text", "")
+                if text:
+                    await asyncio.to_thread(_cambot_handle, text, chat_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — network blip / 409 after a restart → retry
+            await asyncio.sleep(2)

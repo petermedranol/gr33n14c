@@ -19,15 +19,33 @@ from app.routers import access, auth, camera, cctv, menu, realtime, users
 
 
 # ---------------------------------------------------------------------------
-# Lifespan: run the realtime telemetry broadcaster while the app is alive
+# Lifespan: run the realtime telemetry broadcaster + the CCTV recordings
+# reconciler (keeps the cctv_recordings index in sync with the USB disk) while
+# the app is alive.
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    task = asyncio.create_task(realtime.broadcaster())
+    broadcaster = asyncio.create_task(realtime.broadcaster())
+    # Warm the recordings index before the first request so the initial UI load
+    # is served from the DB. Guarded: a missing/unmounted CCTV_ROOT must not
+    # block startup — the reconciler loop will retry.
+    try:
+        await cctv._reconcile_once()
+    except Exception:  # noqa: BLE001
+        pass
+    reconciler = asyncio.create_task(cctv.reconcile_recordings())
+    # Alert (Telegram) when a camera stops producing fresh recordings — a power cut
+    # or network loss at the site. No-op unless TELEGRAM_* is configured.
+    camwatch = asyncio.create_task(cctv.camera_watchdog())
+    # Listen for 321Bot commands (/armar /desarmar /estado). No-op unless TELEGRAM_*.
+    alertbot = asyncio.create_task(cctv.camera_alert_bot())
     try:
         yield
     finally:
-        task.cancel()
+        broadcaster.cancel()
+        reconciler.cancel()
+        camwatch.cancel()
+        alertbot.cancel()
 
 
 # ---------------------------------------------------------------------------

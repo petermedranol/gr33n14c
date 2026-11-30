@@ -125,7 +125,7 @@
             <label for="day-select">Fecha:</label>
             <select id="day-select" [value]="selectedDay()" (change)="onDayChange($event)">
               @for (day of availableDays(); track day) {
-                <option [value]="day">{{ day }}</option>
+                <option [value]="day" [selected]="day === selectedDay()">{{ day }}</option>
               }
             </select>
           </div>
@@ -467,6 +467,7 @@
             <option value="ready">Listo</option>
             <option value="processing">Procesando</option>
             <option value="archived">Archivado (4K)</option>
+            <option value="none">Sin video</option>
           </select>
         </div>
 
@@ -496,17 +497,20 @@
                     <td class="dt-nowrap">{{ formatDateTime(ev.start) }}</td>
                     <td><span class="dt-count"><lucide-icon name="user" [size]="13"></lucide-icon> {{ ev.count }}</span></td>
                     <td>
-                      @switch (videoStatus(ev.start, ev.web_ready)) {
+                      @switch (videoStatus(ev.start, ev.web_ready, ev.has_clip)) {
                         @case ('ready')    { <span class="dt-pill ok"><lucide-icon name="check" [size]="12"></lucide-icon> Listo</span> }
+                        @case ('none')     { <span class="dt-pill none"><lucide-icon name="x" [size]="12"></lucide-icon> Sin video</span> }
                         @case ('archived') { <span class="dt-pill arch"><lucide-icon name="download" [size]="12"></lucide-icon> Archivado</span> }
                         @default           { <span class="dt-pill proc"><lucide-icon name="rotate-cw" [size]="12"></lucide-icon> Procesando</span> }
                       }
                     </td>
                     <td>
                       <button class="dt-btn" [disabled]="!ev.web_ready" (click)="openEventInVideo(ev)"
-                        [title]="ev.web_ready ? 'Ver este momento en el video' : (isArchived(ev.start) ? 'Grabación archivada (+7 días) — descarga el 4K original' : 'El video aún se está procesando…')">
+                        [title]="ev.web_ready ? 'Ver este momento en el video' : (ev.has_clip === false ? 'La grabación de este momento ya no existe' : (isArchived(ev.start) ? 'Grabación archivada (+7 días) — descarga el 4K original' : 'El video aún se está procesando…'))">
                         @if (ev.web_ready) {
                           <lucide-icon name="play" [size]="13"></lucide-icon> Ver en video
+                        } @else if (ev.has_clip === false) {
+                          <lucide-icon name="x" [size]="13"></lucide-icon> Sin video
                         } @else if (isArchived(ev.start)) {
                           <lucide-icon name="download" [size]="13"></lucide-icon> Solo 4K
                         } @else {
@@ -587,6 +591,7 @@
             <option value="ready">Listo</option>
             <option value="processing">Procesando</option>
             <option value="archived">Archivado (4K)</option>
+            <option value="none">Sin video</option>
           </select>
         </div>
 
@@ -633,17 +638,20 @@
                       <audio class="dt-audio" controls preload="none" [src]="barkClip(b.file)"></audio>
                     </td>
                     <td>
-                      @switch (videoStatus(b.start, b.web_ready)) {
+                      @switch (videoStatus(b.start, b.web_ready, b.has_clip)) {
                         @case ('ready')    { <span class="dt-pill ok"><lucide-icon name="check" [size]="12"></lucide-icon> Listo</span> }
+                        @case ('none')     { <span class="dt-pill none"><lucide-icon name="x" [size]="12"></lucide-icon> Sin video</span> }
                         @case ('archived') { <span class="dt-pill arch"><lucide-icon name="download" [size]="12"></lucide-icon> Archivado</span> }
                         @default           { <span class="dt-pill proc"><lucide-icon name="rotate-cw" [size]="12"></lucide-icon> Procesando</span> }
                       }
                     </td>
                     <td>
                       <button class="dt-btn" [disabled]="!b.web_ready" (click)="openBarkInVideo(b)"
-                        [title]="b.web_ready ? 'Ver este momento en el video' : (isArchived(b.start) ? 'Grabación archivada (+7 días) — descarga el 4K original' : 'El video aún se está procesando…')">
+                        [title]="b.web_ready ? 'Ver este momento en el video' : (b.has_clip === false ? 'La grabación de este momento ya no existe' : (isArchived(b.start) ? 'Grabación archivada (+7 días) — descarga el 4K original' : 'El video aún se está procesando…'))">
                         @if (b.web_ready) {
                           <lucide-icon name="play" [size]="13"></lucide-icon> Ver en video
+                        } @else if (b.has_clip === false) {
+                          <lucide-icon name="x" [size]="13"></lucide-icon> Sin video
                         } @else if (isArchived(b.start)) {
                           <lucide-icon name="download" [size]="13"></lucide-icon> Solo 4K
                         } @else {
@@ -686,7 +694,7 @@
             <div class="cm-day">
               <label>Día:</label>
               <select [value]="modalDay()" (change)="onModalDayChange($event)">
-                @for (d of modalDays(); track d) { <option [value]="d">{{ d }}</option> }
+                @for (d of modalDays(); track d) { <option [value]="d" [selected]="d === modalDay()">{{ d }}</option> }
               </select>
             </div>
           }

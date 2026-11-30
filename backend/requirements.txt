@@ -8,3 +8,4 @@ pyjwt
 pydantic-settings
 pydantic[email]
 python-multipart
+pillow

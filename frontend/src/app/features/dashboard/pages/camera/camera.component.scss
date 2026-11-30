@@ -1286,6 +1286,8 @@
   &.ok   { background: color-mix(in srgb, var(--g-accent) 16%, transparent); color: var(--g-accent); }
   &.proc { background: rgba(255, 255, 255, 0.07);  color: var(--g-muted); }
   &.arch { background: transparent; color: var(--g-muted); box-shadow: inset 0 0 0 1px var(--g-surface-2); }
+  /* sin video: la grabación ya no existe (borrada/purgada) — más apagado que archivado. */
+  &.none { background: transparent; color: color-mix(in srgb, var(--g-muted) 60%, transparent); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
 }
 
 /* Botón de acción "Ver en video" */

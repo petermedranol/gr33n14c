@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import hash_password
+from app.routers.cctv import save_image_variants
 from app.deps import get_current_user, require_menu_access, verify_csrf
 from app.models.menu import UserMenuAccess
 from app.models.user import User
@@ -289,10 +290,16 @@ async def upload_user_photo(
             detail="Usuario no encontrado.",
         )
 
+    # Resize on upload so a multi-MB phone photo doesn't sit on disk / travel over
+    # the small WiFi uplink. Stored as JPEG (cap 512px) at <avatar_dir>/<id>, plus a
+    # 150px thumb at <avatar_dir>/thumbs/<id> (available for future thumbnail use).
+    # On any decode error save_image_variants falls back to the raw bytes.
     data = await file.read()
     dest = _avatar_path(user_id)
-    with open(dest, "wb") as fh:
-        fh.write(data)
+    save_image_variants(
+        data, dest, os.path.join(_avatar_dir, "thumbs", str(user_id)),
+        full_cap=(512, 512), thumb_cap=(150, 150),
+    )
 
     return {"ok": True}
 
@@ -367,4 +374,7 @@ async def delete_user_photo(
     dest = _avatar_path(user_id)
     if os.path.isfile(dest):
         os.remove(dest)
+    thumb = os.path.join(_avatar_dir, "thumbs", str(user_id))
+    if os.path.isfile(thumb):
+        os.remove(thumb)
     # HTTP 204 → no response body

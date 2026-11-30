@@ -44,6 +44,7 @@ interface DetectionEvent {
   file: string;
   start: string;       // ISO datetime
   web_ready?: boolean; // the segment holding it has a browser-playable copy
+  has_clip?: boolean;  // a recording still covers this moment (false = clip gone)
 }
 
 interface BarkEvent {
@@ -55,6 +56,7 @@ interface BarkEvent {
   img: string;         // snapshot name ('' if none)
   start: string;       // ISO datetime
   web_ready?: boolean; // the segment holding it has a browser-playable copy
+  has_clip?: boolean;  // a recording still covers this moment (false = clip gone)
 }
 
 // ─── Camera selector type ────────────────────────────────────────────────────
@@ -476,8 +478,11 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       next: (days) => {
         this.availableDays.set(days);
         if (days.length > 0) {
+          // Default to the newest day (today) on a normal open. Only honor the
+          // saved day when jumping to a specific moment (from an event/bark), so
+          // the list doesn't stick on a previous day after midnight rolls over.
           const savedDay = this.settings.get<string>('cameraDay', '');
-          const day = days.includes(savedDay) ? savedDay : days[0];
+          const day = (this.pendingSeekStart() && days.includes(savedDay)) ? savedDay : days[0];
           this.selectedDay.set(day);
           this.loadRecordings(day);
         }
@@ -823,9 +828,14 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   // recientes al inicio — el backend ya los devuelve ordenados así).
   readonly pageSize = 5;
 
-  /** Disponibilidad del video de un momento: listo / archivado (solo 4K) / procesando. */
-  videoStatus(startISO: string, webReady?: boolean): 'ready' | 'archived' | 'processing' {
+  /** Disponibilidad del video de un momento:
+   *  - ready: hay copia navegable → se puede ver.
+   *  - none: ya no existe grabación que lo cubra (borrada/purgada) → nunca llegará.
+   *  - archived: la grabación existe pero es vieja (+7d sin copia web) → solo 4K.
+   *  - processing: la grabación existe y la copia web aún se está generando. */
+  videoStatus(startISO: string, webReady?: boolean, hasClip?: boolean): 'ready' | 'none' | 'archived' | 'processing' {
     if (webReady) return 'ready';
+    if (hasClip === false) return 'none';
     if (this.isArchived(startISO)) return 'archived';
     return 'processing';
   }
@@ -854,7 +864,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
     return this.events().filter((e) => {
       if (cam && e.camera !== cam) return false;
       if (date && !e.start.startsWith(date)) return false;
-      if (status && this.videoStatus(e.start, e.web_ready) !== status) return false;
+      if (status && this.videoStatus(e.start, e.web_ready, e.has_clip) !== status) return false;
       if (term) {
         const hay = `${this.camLabel(e.camera)} ${this.formatDateTime(e.start)} ${e.count}`.toLowerCase();
         if (!hay.includes(term)) return false;
@@ -892,7 +902,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
     return this.barkEvents().filter((b) => {
       if (cam && b.camera !== cam) return false;
       if (date && !b.start.startsWith(date)) return false;
-      if (status && this.videoStatus(b.start, b.web_ready) !== status) return false;
+      if (status && this.videoStatus(b.start, b.web_ready, b.has_clip) !== status) return false;
       if (type === 'persona' && !b.person) return false;
       if (type === 'ambiente' && b.person) return false;
       if (term) {

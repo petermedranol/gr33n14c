@@ -74,6 +74,34 @@ class Settings(BaseSettings):
     # Shared secret the PC detector uses to push events (X-Ingest-Token header).
     CCTV_INGEST_TOKEN: str = ""
 
+    # --- Camera stream watchdog / infrastructure alerts (Telegram) ---
+    # Bot token + chat id the watchdog uses to alert when a camera stops recording
+    # (power cut / network loss at the site). Reuse the AI detectors' bot, or point
+    # these to a dedicated alert bot/chat. Empty = alerts disabled (loop won't run).
+    TELEGRAM_TOKEN: str = ""
+    # One or more chat ids (comma/space separated) — e.g. you + the Nevería owners.
+    # Each person must press Start on the bot once so Telegram lets it message them.
+    TELEGRAM_CHAT_ID: str = ""
+    # Which cameras the watchdog monitors (comma/space separated keys; empty = all).
+    # Default: only the Nevería (321) — the remote site where a power cut matters
+    # and nobody is around to notice. Local cams (garage, patiopapas) are skipped.
+    CAMWATCH_CAMERAS: str = "321"
+    # Alert when a camera's newest recording is older than this. Locally-recorded
+    # cams (Pi pulls RTSP) write continuously → short threshold.
+    CAMWATCH_STALE_SECONDS: int = 180
+    # Cameras pushed from the PC in ~10-min batches (Nevería 321) need a longer
+    # threshold so a normal batch gap is not mistaken for an outage.
+    CAMWATCH_STALE_SECONDS_PUSHED: int = 1500
+    # How often the watchdog checks, in seconds.
+    CAMWATCH_INTERVAL: int = 30
+    # Consecutive readings required before flipping up/down state (debounce).
+    CAMWATCH_DEBOUNCE: int = 2
+    # Re-remind every N seconds while a camera stays down (0 = alert only once).
+    CAMWATCH_REMIND_SECONDS: int = 21600  # 6 h
+    # State file for the watchdog (armed flag + Telegram poll offset for /armar etc).
+    # Empty = <backend working dir>/camwatch_state.json.
+    CAMWATCH_STATE_FILE: str = ""
+
     @property
     def cors_origins_list(self) -> list[str]:
         """Return the list of CORS origins parsed from the comma-separated string."""
