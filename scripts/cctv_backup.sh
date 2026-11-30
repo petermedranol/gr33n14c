@@ -29,11 +29,22 @@ EVENTS_DIR="${CCTV_EVENTS_DIR:-/mnt/cctv/greeniac/events}"
 # Don't touch anything if the USB disk isn't mounted.
 mountpoint -q /mnt/cctv || { echo "cctv_backup: /mnt/cctv not mounted, skipping"; exit 0; }
 
-# Rebuild the R2 index from scratch each run (bare segment filenames; the camera
-# prefix — garage_… / patiopapas_… — keeps them unique across cameras, which is
-# exactly what the backend's cloud badge expects).
-: > "$CCTV_ROOT/.r2_index.txt.tmp"
-idx_ok=1
+# The R2 index is a flat list of the segment filenames already in R2 (bare names;
+# the camera prefix — garage_… / patiopapas_… — keeps them unique across cameras).
+# The backend's cloud badge reads it. publish_r2_index rebuilds it from the live
+# bucket and publishes it atomically; we call it BEFORE the run and after EACH
+# camera, so the badge stays fresh even during a long catch-up (before, it only
+# refreshed at the very end of the whole run — so a slow run left the badge at 0).
+publish_r2_index() {
+  local tmp="$CCTV_ROOT/.r2_index.txt.tmp" ok=1
+  : > "$tmp"
+  for c in $CAMERAS; do
+    rclone lsf "$BUCKET/$c" --exclude "web/**" >> "$tmp" 2>/dev/null || ok=0
+  done
+  if [ "$ok" = 1 ]; then mv "$tmp" "$CCTV_ROOT/.r2_index.txt"; else rm -f "$tmp"; fi
+}
+
+publish_r2_index  # reflect current R2 state before the (possibly slow) uploads
 
 for cam in $CAMERAS; do
   src="$CCTV_ROOT/$cam"
@@ -41,20 +52,21 @@ for cam in $CAMERAS; do
   [ -d "$src" ] || continue
 
   # 1) Upload completed originals (skips ones already in R2). The web/ copies are
-  #    regenerable from the originals, so uploading them would needlessly inflate
-  #    the R2 bill — keep R2 to the originals only.
-  # --bwlimit MUST stay well under the home uplink (measured ~2.5 Mbps) or rclone
-  # saturates it and the live view + whole app crawl for anyone watching remotely.
-  # Default 60k (~0.5 Mbps) leaves ~2 Mbps for live. Tune R2_BWLIMIT in the env.
+  #    regenerable from the originals, so keep R2 to the originals only.
+  # Bandwidth: the home connection is ~400 Mbps up, so NO throttle is needed. The
+  # old "~2.5 Mbps" that justified a tiny --bwlimit was actually the Pi's DEGRADED
+  # WiFi during an outage (fixed by a reboot), not the ISP uplink. We upload with
+  # several parallel transfers and no limit. Set R2_BWLIMIT in the env only if you
+  # ever want to cap it ("0" = unlimited (default), "5M" = 5 MiB/s, etc.).
   rclone copy "$src" "$remote" \
     --min-age 3m \
     --exclude "web/**" \
     --exclude "*.part" \
     --exclude "*.build" \
-    --transfers 1 \
-    --checkers 4 \
+    --transfers 4 \
+    --checkers 8 \
     --retries 3 \
-    --bwlimit "${R2_BWLIMIT:-60k}" \
+    --bwlimit "${R2_BWLIMIT:-0}" \
     --log-level INFO
 
   # 2) Prune remote objects older than this camera's retention window.
@@ -65,22 +77,14 @@ for cam in $CAMERAS; do
     --retries 3 \
     --log-level INFO
 
-  # 3) Accumulate the index of what's in R2 (dashboard shows a cloud badge).
-  if ! rclone lsf "$remote" --exclude "web/**" >> "$CCTV_ROOT/.r2_index.txt.tmp" 2>/dev/null; then
-    idx_ok=0
-  fi
+  # 3) Refresh the cloud-badge index now that this camera finished, so the badge
+  #    updates per-camera instead of only at the end of the whole (slow) run.
+  publish_r2_index
 
   # 4) Local retention — keep the USB bounded so recording never stops for space.
   find "$src" -maxdepth 1 -name "${cam}_*.mp4" -mtime +"$LOCAL_RETENTION_DAYS" -delete 2>/dev/null || true
   [ -d "$src/web" ] && find "$src/web" -name "${cam}_*.mp4" -mtime +"$WEB_RETENTION_DAYS" -delete 2>/dev/null || true
 done
-
-# Publish the refreshed index atomically.
-if [ "$idx_ok" = 1 ]; then
-  mv "$CCTV_ROOT/.r2_index.txt.tmp" "$CCTV_ROOT/.r2_index.txt"
-else
-  rm -f "$CCTV_ROOT/.r2_index.txt.tmp"
-fi
 
 # Event snapshots (.jpg) and bark clips (.wav) live under events/ — prune both by age.
 [ -d "$EVENTS_DIR" ] && find "$EVENTS_DIR" \( -name '*.jpg' -o -name '*.wav' \) -mtime +"$LOCAL_RETENTION_DAYS" -delete 2>/dev/null || true
