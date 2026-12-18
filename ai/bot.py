@@ -28,6 +28,7 @@ CHAT = os.environ["TELEGRAM_CHAT_ID"]
 RTSP = os.environ["RTSP_URL"]
 API = f"https://api.telegram.org/bot{TOKEN}"
 EVENT_DIR = pathlib.Path(os.getenv("EVENT_DIR") or pathlib.Path(__file__).with_name("events"))
+DEFAULT_BARK_ALERT_CONF = float(os.getenv("BARK_ALERT_CONF", "0.65"))
 
 HELP = (
     "Comandos de Greeniac 🌱\n"
@@ -36,6 +37,7 @@ HELP = (
     "/estado — estado actual\n"
     "/armar — activar alertas\n"
     "/desarmar — silenciar alertas\n"
+    "/ladridos on|off|0.65 — activar/silenciar o cambiar umbral de ladridos\n"
     "/horario HH:MM HH:MM — ventana de alertas (ej. /horario 20:00 07:00)"
 )
 
@@ -108,11 +110,40 @@ def handle(text: str) -> None:
             send_message("Aún no hay detecciones registradas.")
     elif cmd == "estado":
         s = st.load()
+        thr = s.get("bark_threshold")
+        thr_val = float(thr) if thr is not None else DEFAULT_BARK_ALERT_CONF
+        bark_st = "🟢 ACTIVOS" if s.get("bark_alerts", True) else "🔕 SILENCIADOS"
         send_message(
             ("🟢 ARMADO" if s["armed"] else "🔴 DESARMADO")
             + f"\nVentana de alertas: {s['from']}–{s['to']}"
+            + f"\n🐕 Ladridos: {bark_st} (umbral {thr_val:.2f})"
             + f"\nÚltima detección: {s.get('last_event_ts') or '—'}"
         )
+    elif cmd == "ladridos":
+        parts = text.split()
+        if len(parts) == 1:
+            s = st.load()
+            new_val = not bool(s.get("bark_alerts", True))
+            st.update(bark_alerts=new_val)
+            send_message("🐕 Alertas de ladridos ACTIVADAS." if new_val else "🔕 Alertas de ladridos SILENCIADAS.")
+        else:
+            arg = parts[1].lower()
+            if arg in ("on", "si", "sí", "activar", "armar", "1"):
+                st.update(bark_alerts=True)
+                send_message("🐕 Alertas de ladridos ACTIVADAS.")
+            elif arg in ("off", "no", "silenciar", "desarmar", "0"):
+                st.update(bark_alerts=False)
+                send_message("🔕 Alertas de ladridos SILENCIADAS.")
+            else:
+                try:
+                    val = float(arg.replace(",", "."))
+                    if 0.15 <= val <= 0.99:
+                        st.update(bark_threshold=round(val, 2), bark_alerts=True)
+                        send_message(f"🐕 Umbral de alertas de ladridos ajustado a {val:.2f} (alertas activas).")
+                    else:
+                        send_message("El umbral debe estar entre 0.15 y 0.99 (ej. /ladridos 0.55).")
+                except ValueError:
+                    send_message("Uso: /ladridos on | /ladridos off | /ladridos 0.65")
     elif cmd == "armar":
         st.update(armed=True)
         send_message("🟢 Alertas ACTIVADAS.")

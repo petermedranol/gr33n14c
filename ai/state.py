@@ -13,6 +13,8 @@ DEFAULT = {
     "armed": True,
     "from": "00:00",          # alerts only fire within this window...
     "to": "23:59",            # ...(and only when armed)
+    "bark_alerts": True,      # send Telegram alerts on high-confidence barks
+    "bark_threshold": None,   # optional override for BARK_ALERT_CONF (None = use .env)
     "last_event": "",         # path to last detection photo
     "last_event_ts": "",      # human timestamp of last detection
     "last_person_ts": 0,      # epoch of last confirmed person (for audio+video fusion)
@@ -59,3 +61,10 @@ def should_alert(now: datetime.datetime | None = None) -> bool:
         return False
     now = now or datetime.datetime.now()
     return _in_window(now, state.get("from", "00:00"), state.get("to", "23:59"))
+
+
+def should_alert_bark(now: datetime.datetime | None = None) -> bool:
+    """True if bark Telegram alerts are enabled right now."""
+    if not should_alert(now):
+        return False
+    return bool(load().get("bark_alerts", True))

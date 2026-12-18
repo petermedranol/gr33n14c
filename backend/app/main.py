@@ -39,6 +39,9 @@ async def lifespan(app: FastAPI):
     camwatch = asyncio.create_task(cctv.camera_watchdog())
     # Listen for 321Bot commands (/armar /desarmar /estado). No-op unless TELEGRAM_*.
     alertbot = asyncio.create_task(cctv.camera_alert_bot())
+    # Dead man's switch: alert when the PC (running the detectors) stops sending
+    # heartbeats or a detector's log stops updating. No-op unless TELEGRAM_* configured.
+    pcwatch = asyncio.create_task(cctv.pc_watchdog())
     try:
         yield
     finally:
@@ -46,6 +49,7 @@ async def lifespan(app: FastAPI):
         reconciler.cancel()
         camwatch.cancel()
         alertbot.cancel()
+        pcwatch.cancel()
 
 
 # ---------------------------------------------------------------------------

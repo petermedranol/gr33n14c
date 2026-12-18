@@ -16,6 +16,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import threading
 import time
 import wave
 
@@ -48,11 +49,16 @@ else:
 EVENT_DIR = pathlib.Path(os.getenv("EVENT_DIR") or pathlib.Path(__file__).with_name("events"))
 BARK_DIR = EVENT_DIR / "bark"
 # During calibration we log every candidate bark above this low floor (so the webapp
-# shows real scores to tune with). The alert threshold is set later from the webapp.
+# shows real scores to tune with). Telegram alerts use the stricter BARK_ALERT_CONF.
 BARK_LOG_CONF = float(os.getenv("BARK_LOG_CONF", "0.15"))
+BARK_ALERT_CONF = float(os.getenv("BARK_ALERT_CONF", "0.65"))
+BARK_ALERT_COOLDOWN = int(os.getenv("BARK_ALERT_COOLDOWN", "60"))
 BARK_CONFIRM = int(os.getenv("BARK_CONFIRM", "2"))        # consecutive windows before logging
 BARK_COOLDOWN = int(os.getenv("BARK_COOLDOWN", "10"))     # seconds between logged events
 FUSION_WINDOW = int(os.getenv("FUSION_WINDOW_SECONDS", "20"))  # person "recent" window
+FREEZE_TIMEOUT = int(os.getenv("BARK_FREEZE_TIMEOUT_SECONDS", "45"))
+TG_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 PI_BARK_URL = os.getenv("PI_BARK_URL", "")               # Pi endpoint to push bark events
 PI_INGEST_TOKEN = os.getenv("PI_INGEST_TOKEN", "")
 
@@ -79,8 +85,9 @@ def push_bark(ts: str, score: float, person: bool, wav_path: pathlib.Path,
     """Send a bark event (score + context + audio clip + snapshot) to the Pi."""
     if not PI_BARK_URL or not PI_INGEST_TOKEN:
         return
+    files: dict = {}
     try:
-        files = {"audio": open(wav_path, "rb")}
+        files["audio"] = open(wav_path, "rb")
         if jpg_path and jpg_path.exists():
             files["image"] = open(jpg_path, "rb")
         requests.post(
@@ -90,10 +97,103 @@ def push_bark(ts: str, score: float, person: bool, wav_path: pathlib.Path,
             headers={"X-Ingest-Token": PI_INGEST_TOKEN},
             timeout=10,
         )
-        for f in files.values():
-            f.close()
     except Exception as exc:  # noqa: BLE001 — pushing must never break detection
         print("push_bark error:", exc, flush=True)
+    finally:
+        for f in files.values():
+            try:
+                f.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def send_telegram_bark(jpg_path: pathlib.Path | None, wav_path: pathlib.Path,
+                       caption: str) -> None:
+    """Send a Telegram bark alert (camera snapshot + 3s audio clip right below)."""
+    if not TG_TOKEN or not TG_CHAT:
+        return
+    api = f"https://api.telegram.org/bot{TG_TOKEN}"
+    try:
+        if jpg_path and jpg_path.exists():
+            with open(jpg_path, "rb") as fh:
+                resp = requests.post(
+                    f"{api}/sendPhoto",
+                    data={"chat_id": TG_CHAT, "caption": caption},
+                    files={"photo": fh},
+                    timeout=30,
+                )
+        else:
+            resp = requests.post(
+                f"{api}/sendMessage",
+                data={"chat_id": TG_CHAT, "text": caption},
+                timeout=20,
+            )
+        if not resp.ok:
+            print("  Telegram bark error:", resp.status_code, resp.text[:200], flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print("  Telegram bark exception:", exc, flush=True)
+
+    # Attach the 3s audio clip silently so the phone only notifies once.
+    if wav_path and wav_path.exists():
+        try:
+            with open(wav_path, "rb") as fh:
+                resp = requests.post(
+                    f"{api}/sendAudio",
+                    data={
+                        "chat_id": TG_CHAT,
+                        "title": f"Ladrido · {CAM_LABEL}",
+                        "disable_notification": "true",
+                    },
+                    files={"audio": (wav_path.name, fh, "audio/wav")},
+                    timeout=30,
+                )
+            if not resp.ok:
+                print("  Telegram bark audio error:", resp.status_code, resp.text[:200], flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print("  Telegram bark audio exception:", exc, flush=True)
+
+
+def _handle_bark_async(ts: str, score: float, person: bool, wav_path: pathlib.Path,
+                       jpg_path: pathlib.Path | None, notify: bool, caption: str) -> None:
+    push_bark(ts, score, person, wav_path, jpg_path)
+    if notify:
+        send_telegram_bark(jpg_path, wav_path, caption)
+
+
+def _kill_proc_tree(proc: subprocess.Popen | None) -> None:
+    """Kill ffmpeg AND every child process it spawned (e.g. Chocolatey shim → real ffmpeg)."""
+    if proc is None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                creationflags=_NOWIN,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        elif proc.poll() is None:
+            proc.kill()
+    except Exception:  # noqa: BLE001
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _freeze_watchdog(ctx: dict) -> None:
+    """Kill the ffmpeg tree if no audio window arrives for FREEZE_TIMEOUT seconds."""
+    while True:
+        time.sleep(5)
+        proc = ctx.get("proc")
+        if proc is None:
+            continue
+        if time.time() - ctx["last_chunk"] > FREEZE_TIMEOUT:
+            print(f"[{datetime.datetime.now():%H:%M:%S}] audio congelado "
+                  f"({FREEZE_TIMEOUT}s sin datos) → reiniciando", flush=True)
+            ctx["last_chunk"] = time.time()
+            _kill_proc_tree(proc)
 
 # Specific canine classes (exclude generic "Animal"/"Domestic animals" to avoid
 # false positives from cats, birds, etc.).
@@ -107,7 +207,8 @@ def open_audio() -> subprocess.Popen:
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
         # Only set up the audio track — avoids transporting the video (light, and a
         # different stream slot than the video consumers).
-        "-rtsp_transport", "tcp", "-allowed_media_types", "audio", "-i", RTSP,
+        "-rtsp_transport", "tcp", "-timeout", "15000000",
+        "-allowed_media_types", "audio", "-i", RTSP,
         "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "pipe:1",
     ]
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -122,16 +223,22 @@ def main() -> None:
     print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] --- detector de ladridos '{CAMERA}' arrancando ---")
     print(f"Cargando PANNs (CNN14) en GPU… clases caninas: {len(DOG_IDX)}")
     at = AudioTagging(checkpoint_path=None, device="cuda")
-    print(f"Escuchando audio @ {SR} Hz. Log>= {BARK_LOG_CONF}, confirm={BARK_CONFIRM}, cooldown={BARK_COOLDOWN}s.")
+    print(f"Escuchando audio @ {SR} Hz. Log>= {BARK_LOG_CONF}, alerta>= {BARK_ALERT_CONF}, "
+          f"confirm={BARK_CONFIRM}, cooldown={BARK_COOLDOWN}s/{BARK_ALERT_COOLDOWN}s.")
 
     preview = EVENT_DIR / ("latest.jpg" if CAMERA == "garage" else f"latest_{CAMERA}.jpg")
     last_log = 0.0
+    last_tg_alert = 0.0
     streak = 0
     windows = 0
     last_beat = time.time()
+    ctx: dict = {"proc": None, "last_chunk": time.time()}
+    threading.Thread(target=_freeze_watchdog, args=(ctx,), daemon=True).start()
 
     while True:
         proc = open_audio()
+        ctx["proc"] = proc
+        ctx["last_chunk"] = time.time()
         buf = b""
         ring: collections.deque[bytes] = collections.deque(maxlen=CLIP_SECONDS)  # ~3s of audio
         try:
@@ -139,6 +246,7 @@ def main() -> None:
                 chunk = proc.stdout.read(WIN_BYTES - len(buf))
                 if not chunk:
                     raise RuntimeError("audio del stream cortado")
+                ctx["last_chunk"] = time.time()
                 buf += chunk
                 if len(buf) < WIN_BYTES:
                     continue
@@ -181,15 +289,46 @@ def main() -> None:
 
                 tag = "ALERTA (persona)" if person_present else "ambiente"
                 print(f"ladrido {CAMERA} {ts} — score {score:.2f} · {tag}", flush=True)
-                push_bark(ts, score, person_present, wav_path, jpg_path)
+
+                state_now = st.load()
+                thr = state_now.get("bark_threshold")
+                alert_thr = float(thr) if thr is not None else BARK_ALERT_CONF
+                notify = False
+                caption = ""
+                if score >= alert_thr and (now - last_tg_alert) >= BARK_ALERT_COOLDOWN:
+                    if st.should_alert_bark():
+                        last_tg_alert = now
+                        notify = True
+                        head = (f"🐕👤 Ladrido + persona en {CAM_LABEL}"
+                                if person_present else f"🐕 Ladrido detectado en {CAM_LABEL}")
+                        caption = f"{head}\n{ts} · confianza {score:.0%}"
+                        print(f"ALERTA TG ladrido {CAMERA} {ts} — score {score:.2f} (umbral {alert_thr:.2f})", flush=True)
+                    else:
+                        print(f"ladrido {CAMERA} {ts} >= {alert_thr:.2f} (alertas silenciadas/fuera de horario)", flush=True)
+
+                threading.Thread(
+                    target=_handle_bark_async,
+                    args=(ts, score, person_present, wav_path, jpg_path, notify, caption),
+                    daemon=True,
+                ).start()
         except KeyboardInterrupt:
+            ctx["proc"] = None
+            _kill_proc_tree(proc)
             break
         except Exception as exc:  # noqa: BLE001 — reconnect on stream drop
             print(f"[{datetime.datetime.now():%H:%M:%S}] reconectando audio: {exc!r}", flush=True)
         finally:
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
+            ctx["proc"] = None
+            _kill_proc_tree(proc)
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
         time.sleep(2)
 
 

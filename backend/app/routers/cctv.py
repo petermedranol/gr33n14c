@@ -32,7 +32,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
@@ -1036,6 +1036,208 @@ def _camwatch_save(data: dict) -> None:
             json.dump(data, fh)
     except Exception:  # noqa: BLE001
         pass
+
+
+# ---------------------------------------------------------------------------
+# PC heartbeat helpers — persist the last heartbeat received from the PC so
+# pc_watchdog can detect when the PC disappears between restarts.
+# ---------------------------------------------------------------------------
+
+def _pc_hb_path() -> str:
+    return settings.PCWATCH_STATE_FILE or os.path.join(os.getcwd(), "pc_heartbeat.json")
+
+
+def _pc_hb_load() -> dict:
+    try:
+        with open(_pc_hb_path()) as fh:
+            return json.load(fh)
+    except Exception:  # noqa: BLE001 — missing/corrupt file → defaults
+        return {}
+
+
+def _pc_hb_save(data: dict) -> None:
+    try:
+        with open(_pc_hb_path(), "w") as fh:
+            json.dump(data, fh)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@ingest_router.post("/pc/heartbeat", summary="Receive a liveness heartbeat from the PC")
+async def ingest_pc_heartbeat(
+    payload: dict = Body(default={}),
+    x_ingest_token: str = Header(default=""),
+):
+    """Store the latest PC heartbeat (timestamp + per-detector log freshness ages).
+    Authenticated with the same shared token used by the event ingest endpoint."""
+    if not settings.CCTV_INGEST_TOKEN or x_ingest_token != settings.CCTV_INGEST_TOKEN:
+        raise HTTPException(status_code=401, detail="Token de ingesta inválido.")
+    _pc_hb_save({"ts": time.time(), "detectors": payload.get("detectors", {})})
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# PC watchdog decision logic (pure function — testable without network/Telegram)
+# ---------------------------------------------------------------------------
+
+def _pc_alert_decision(
+    hb: dict,
+    now: float,
+    stale: int,
+    det_stale: int,
+    detectors: list[str],
+) -> dict:
+    """Compute the current alert state from a heartbeat snapshot.
+
+    Returns a dict with:
+      ``pc_down``  — True if the heartbeat is older than ``stale`` seconds.
+      ``pc_age``   — seconds since the last heartbeat (or 0 if no ts yet).
+      ``detectors`` — {key: {"down": bool, "age": float|None}} for each detector.
+                      age is None when the detector did not report its freshness.
+    """
+    ts = hb.get("ts")
+    pc_age = (now - ts) if ts else 0.0
+    pc_down = bool(ts) and pc_age > stale
+
+    det_result: dict[str, dict] = {}
+    for d in detectors:
+        raw = hb.get("detectors", {}).get(d)
+        if raw is None:
+            det_result[d] = {"down": False, "age": None}
+        else:
+            age = float(raw)
+            det_result[d] = {"down": age > det_stale, "age": age}
+
+    return {"pc_down": pc_down, "pc_age": pc_age, "detectors": det_result}
+
+
+# ---------------------------------------------------------------------------
+# PC watchdog — sends Telegram alerts when the PC goes dark or a detector
+# stops analysing (log stops updating). Mirrors camera_watchdog in structure.
+# ---------------------------------------------------------------------------
+
+_PC_LABEL_FALLBACK = {"garage": "Garage", "patiopapas": "Patio Papás"}
+
+
+async def pc_watchdog() -> None:
+    """Background loop: alert when the PC heartbeat goes stale or a detector freezes.
+
+    The PC sends a heartbeat every ~60 s carrying the mtime age of each detector's
+    log. If the heartbeat itself stops arriving the PC is down; if a detector's log
+    age grows past the threshold that specific detector is frozen while the PC is up.
+
+    Debounced (PCWATCH_DEBOUNCE consecutive reads) and given a startup grace period."""
+    if not settings.TELEGRAM_TOKEN or not settings.TELEGRAM_CHAT_ID:
+        return  # alerts not configured → don't run the loop at all
+
+    await asyncio.sleep(60)  # let the backend settle before the first check
+
+    debounce = max(1, settings.PCWATCH_DEBOUNCE)
+    remind = settings.PCWATCH_REMIND_SECONDS
+
+    # Per-entity state dicts: PC-level + one per configured detector.
+    pc_state: dict = {"down": False, "down_n": 0, "up_n": 0, "last_alert": 0.0}
+    _det_keys = [d for d in re.split(r"[,\s]+", settings.PCWATCH_DETECTORS) if d.strip()]
+    det_state: dict[str, dict] = {
+        d: {"down": False, "down_n": 0, "up_n": 0, "last_alert": 0.0}
+        for d in _det_keys
+    }
+
+    while True:
+        try:
+            now = time.time()
+            hb = _pc_hb_load()
+
+            if not hb.get("ts"):
+                # No heartbeat ever received — do not false-alarm on a fresh install.
+                await asyncio.sleep(max(5, settings.PCWATCH_INTERVAL))
+                continue
+
+            decision = _pc_alert_decision(
+                hb, now,
+                settings.PCWATCH_STALE_SECONDS,
+                settings.PCWATCH_DETECTOR_STALE_SECONDS,
+                _det_keys,
+            )
+            pc_down = decision["pc_down"]
+            pc_age = decision["pc_age"]
+
+            # ── PC-level (heartbeat) ──────────────────────────────────────
+            if pc_down:
+                pc_state["down_n"], pc_state["up_n"] = pc_state["down_n"] + 1, 0
+                if not pc_state["down"] and pc_state["down_n"] >= debounce:
+                    pc_state["down"], pc_state["last_alert"] = True, now
+                    await asyncio.to_thread(
+                        _send_telegram,
+                        f"🔴 PC principal caída — sin detección de personas "
+                        f"(~{_human_age(pc_age)} sin latido).\n"
+                        f"Revisa que la PC esté encendida y con red.\n"
+                        f"— 321Bot",
+                    )
+                elif pc_state["down"] and remind and (now - pc_state["last_alert"]) >= remind:
+                    pc_state["last_alert"] = now
+                    await asyncio.to_thread(
+                        _send_telegram,
+                        f"🔴 La PC principal SIGUE caída (~{_human_age(pc_age)} sin latido).\n"
+                        f"— 321Bot",
+                    )
+            else:
+                pc_state["up_n"], pc_state["down_n"] = pc_state["up_n"] + 1, 0
+                if pc_state["down"] and pc_state["up_n"] >= debounce:
+                    pc_state["down"] = False
+                    await asyncio.to_thread(
+                        _send_telegram,
+                        "🟢 PC principal de vuelta — detección operando otra vez.\n— 321Bot",
+                    )
+                    # Reset per-detector down state without sending 🟢 per detector:
+                    # after a full PC outage the detectors were trivially "down" too;
+                    # emitting one 🟢 per detector right after the PC-recovery message
+                    # would flood the chat. We clear the counts silently so the next
+                    # real per-detector anomaly is detected fresh.
+                    for ds in det_state.values():
+                        ds["down"] = False
+                        ds["down_n"] = 0
+                        ds["up_n"] = 0
+
+            # ── Per-detector (log freshness) ──────────────────────────────
+            # Only meaningful while the PC heartbeat itself is fresh.
+            if not pc_down and _det_keys:
+                for d, ds in det_state.items():
+                    info = decision["detectors"].get(d, {})
+                    det_age = info.get("age")
+                    if det_age is None:
+                        continue  # detector not reporting freshness → can't judge; skip
+                    label = CAMERAS.get(d, {}).get("name") or _PC_LABEL_FALLBACK.get(d, d)
+                    if info["down"]:
+                        ds["down_n"], ds["up_n"] = ds["down_n"] + 1, 0
+                        if not ds["down"] and ds["down_n"] >= debounce:
+                            ds["down"], ds["last_alert"] = True, now
+                            await asyncio.to_thread(
+                                _send_telegram,
+                                f"🔴 Detector «{label}» congelado/caído "
+                                f"(~{_human_age(det_age)} sin analizar).\n— 321Bot",
+                            )
+                        elif ds["down"] and remind and (now - ds["last_alert"]) >= remind:
+                            ds["last_alert"] = now
+                            await asyncio.to_thread(
+                                _send_telegram,
+                                f"🔴 Detector «{label}» SIGUE congelado/caído "
+                                f"(~{_human_age(det_age)} sin analizar).\n— 321Bot",
+                            )
+                    else:
+                        ds["up_n"], ds["down_n"] = ds["up_n"] + 1, 0
+                        if ds["down"] and ds["up_n"] >= debounce:
+                            ds["down"] = False
+                            await asyncio.to_thread(
+                                _send_telegram,
+                                f"🟢 Detector «{label}» analizando otra vez.\n— 321Bot",
+                            )
+
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — never let one bad pass kill the task
+            pass
+        await asyncio.sleep(max(5, settings.PCWATCH_INTERVAL))
 
 
 def _is_armed(chat_id: str) -> bool:

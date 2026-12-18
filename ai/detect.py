@@ -18,6 +18,7 @@ import time
 import cv2
 import numpy as np
 import requests
+import torch
 from dotenv import load_dotenv
 from ultralytics import YOLO
 
@@ -98,12 +99,51 @@ def send_telegram(photo_path: pathlib.Path, caption: str) -> None:
         print("  Telegram exception:", exc)
 
 
+def _kill_proc_tree(proc: subprocess.Popen | None) -> None:
+    """Kill ffmpeg AND every child process it spawned (e.g. Chocolatey shim → real ffmpeg).
+
+    On Windows ``proc.kill()`` only terminates the direct shim process, leaving the
+    real ``ffmpeg.exe`` orphaned and holding the stdout pipe open forever — which
+    permanently deadlocks ``proc.stdout.read()``. ``taskkill /F /T`` kills the tree.
+    """
+    if proc is None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        elif proc.poll() is None:
+            proc.kill()
+    except Exception:  # noqa: BLE001
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _notify_async(photo_path: pathlib.Path, ts: str, count: int,
+                  alert: bool, caption: str) -> None:
+    """Push event to the Pi and (if armed) send the Telegram alert off the frame loop.
+
+    Network timeouts (Telegram/Pi hiccups) must never stall frame reading or trip
+    the freeze watchdog.
+    """
+    post_event(photo_path, ts, count)
+    if alert:
+        send_telegram(photo_path, caption)
+
+
 def open_stream() -> subprocess.Popen:
     """Start ffmpeg decoding the RTSP stream to raw BGR frames at a reduced
     resolution and frame rate."""
     cmd = [
         "ffmpeg", "-nostdin", "-loglevel", "error",
-        "-rtsp_transport", "tcp", "-fflags", "nobuffer",
+        "-rtsp_transport", "tcp", "-timeout", "15000000", "-fflags", "nobuffer",
         "-i", RTSP_URL,
         "-an", "-vf", f"fps={FPS},scale={WIDTH}:{HEIGHT}",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
@@ -115,25 +155,22 @@ def open_stream() -> subprocess.Popen:
 
 
 def _freeze_watchdog(ctx: dict) -> None:
-    """Kill the ffmpeg proc if no frame arrived for FREEZE_TIMEOUT seconds.
+    """Kill the whole ffmpeg process tree if no frame arrived for FREEZE_TIMEOUT seconds.
 
     A hung RTSP read keeps the pipe open with no data forever, so ``read()`` blocks
-    and no exception is ever raised — the detector would go silently mute (exactly
-    what froze it at 18:22). Killing ffmpeg makes ``read()`` return EOF, which the
-    main loop treats as a cut stream and reconnects. Runs in its own daemon thread."""
+    and no exception is ever raised. Killing the full process tree closes the write
+    end of the pipe so ``read()`` returns EOF and the main loop reconnects cleanly.
+    """
     while True:
         time.sleep(5)
         proc = ctx.get("proc")
-        if proc is None or proc.poll() is not None:
+        if proc is None:
             continue  # no live stream to watch (starting up / already reconnecting)
         if time.time() - ctx["last_frame"] > FREEZE_TIMEOUT:
             print(f"[{datetime.datetime.now():%H:%M:%S}] stream congelado "
                   f"({FREEZE_TIMEOUT}s sin frames) → reiniciando", flush=True)
             ctx["last_frame"] = time.time()  # don't re-kill the next proc immediately
-            try:
-                proc.kill()
-            except Exception:  # noqa: BLE001
-                pass
+            _kill_proc_tree(proc)
 
 
 def main() -> None:
@@ -212,23 +249,43 @@ def main() -> None:
                 # Record the event for the bot's /ultimo (Garage drives the bot).
                 if CAMERA == "garage":
                     st.update(last_event=str(path), last_event_ts=ts)
-                # Push it to the dashboard gallery on the Pi (all cameras).
-                post_event(path, ts, count)
-                # Only notify if armed and within the alert window.
-                if st.should_alert():
-                    caption = f"👤 Persona detectada en {CAM_LABEL}\n{ts} · {count} persona(s)"
-                    print(f"ALERTA {CAMERA} {ts} — {count} persona(s)")
-                    send_telegram(path, caption)
+                # Push to Pi gallery + notify Telegram in the background so slow
+                # network calls never block frame reading or trigger the watchdog.
+                alert = st.should_alert()
+                caption = f"👤 Persona detectada en {CAM_LABEL}\n{ts} · {count} persona(s)"
+                if alert:
+                    print(f"ALERTA {CAMERA} {ts} — {count} persona(s)", flush=True)
                 else:
-                    print(f"DETECCION {CAMERA} {ts} (desarmado/fuera de horario, sin alerta)")
+                    print(f"DETECCION {CAMERA} {ts} (desarmado/fuera de horario, sin alerta)", flush=True)
+                threading.Thread(
+                    target=_notify_async,
+                    args=(path, ts, count, alert, caption),
+                    daemon=True,
+                ).start()
         except KeyboardInterrupt:
-            print("Detenido.")
-            proc.kill()
+            print("Detenido.", flush=True)
+            ctx["proc"] = None
+            _kill_proc_tree(proc)
             break
         except Exception as exc:
-            print(f"Error de stream, reconectando en 5s: {exc}")
-            proc.kill()
+            print(f"Error de stream, reconectando en 5s: {exc}", flush=True)
+            ctx["proc"] = None
+            _kill_proc_tree(proc)
+            if "out of memory" in str(exc).lower():
+                torch.cuda.empty_cache()
             time.sleep(5)
+        finally:
+            ctx["proc"] = None
+            _kill_proc_tree(proc)
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 if __name__ == "__main__":

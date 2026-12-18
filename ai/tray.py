@@ -39,6 +39,7 @@ SERVICES = [
     {"label": "Video en vivo (HLS)",    "script": "gateway.py",     "log": "gateway.log"},
     {"label": "Conversión grabaciones", "script": "transcoder.py",  "log": "transcoder.log"},
     {"label": "Cloud 321 (nevería)",    "script": "xmeye_321.py",   "log": "xmeye_321.log"},
+    {"label": "Latido a la Pi (watchdog)", "script": "heartbeat.py", "log": "heartbeat.log"},
 ]
 
 ACCENT = (98, 184, 58)   # verde Greeniac

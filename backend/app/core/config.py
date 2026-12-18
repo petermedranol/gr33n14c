@@ -102,6 +102,24 @@ class Settings(BaseSettings):
     # Empty = <backend working dir>/camwatch_state.json.
     CAMWATCH_STATE_FILE: str = ""
 
+    # --- PC dead man's switch (pc_watchdog) ---
+    # Alert when no heartbeat has been received for this long (the PC is down/offline).
+    PCWATCH_STALE_SECONDS: int = 600        # no heartbeat for this long → PC down alert (10 min)
+    # How often the PC watchdog checks, in seconds.
+    PCWATCH_INTERVAL: int = 60              # how often the pc watchdog checks
+    # Consecutive readings required before flipping up/down state (debounce).
+    PCWATCH_DEBOUNCE: int = 2               # consecutive readings before flipping state
+    # Re-remind every N seconds while the PC stays down (0 = alert only once).
+    PCWATCH_REMIND_SECONDS: int = 21600     # re-remind while still down (0 = once); 6 h
+    # Space/comma separated detector keys whose log freshness is monitored.
+    # Empty = no per-detector alerting (only PC-level heartbeat is checked).
+    PCWATCH_DETECTORS: str = "garage patiopapas"   # detectors whose freshness is alerted on (empty = none)
+    # Alert when a detector's log has not been written for this long (frozen process).
+    PCWATCH_DETECTOR_STALE_SECONDS: int = 180      # a detector not analysing for this long → alert
+    # State file for the PC heartbeat (last received timestamp + detector ages).
+    # Empty = <backend working dir>/pc_heartbeat.json.
+    PCWATCH_STATE_FILE: str = ""           # heartbeat state file; empty = <cwd>/pc_heartbeat.json
+
     @property
     def cors_origins_list(self) -> list[str]:
         """Return the list of CORS origins parsed from the comma-separated string."""
