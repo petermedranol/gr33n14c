@@ -8,5 +8,11 @@ Wants=network-online.target
 Type=oneshot
 User=peter
 Group=peter
+# Lowest priority so the backup never starves the dashboard: idle I/O scheduling
+# yields the (slow exFAT USB) disk to interactive requests — e.g. serving event
+# thumbnails — and Nice=19 gives way on CPU. Before this, rclone hammered the disk
+# and froze the UI for 1-2 min while a backup ran.
+Nice=19
+IOSchedulingClass=idle
 EnvironmentFile=-/etc/greeniac/cctv.env
 ExecStart=/home/peter/Gr33n14c/scripts/cctv_backup.sh

@@ -22,6 +22,7 @@ Endpoints (prefix ``/api/cctv``, all require an authenticated user):
 """
 
 import asyncio
+import base64
 import contextlib
 import io
 import json
@@ -32,6 +33,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
+import numpy as np
 from fastapi import APIRouter, Body, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from PIL import Image, ImageOps
@@ -43,7 +45,7 @@ from app import onvif_ptz
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, get_db
 from app.deps import get_current_user
-from app.models.cctv import BarkEvent, DetectionEvent, Recording
+from app.models.cctv import BarkEvent, DetectionEvent, EventFace, KnownFace, Recording
 
 # Footage is sensitive: require a logged-in user for every endpoint.
 router = APIRouter(
@@ -531,17 +533,57 @@ def _events_thumbs_dir() -> str:
     return d
 
 
+def _parse_faces_field(faces_str: str) -> list[dict]:
+    """Parse the 'faces' JSON form field into a list of {embedding, bbox} dicts.
+
+    Returns [] on any error (bad base64, wrong shape, etc.) so a corrupt payload
+    never loses the event.
+    """
+    if not faces_str:
+        return []
+    try:
+        faces_data = json.loads(faces_str)
+        if not isinstance(faces_data, list):
+            return []
+        result = []
+        for item in faces_data:
+            emb_b64 = item.get("embedding", "")
+            bbox = item.get("bbox", [])
+            if not emb_b64 or len(bbox) != 4:
+                continue
+            emb_bytes = base64.b64decode(emb_b64)
+            if len(emb_bytes) != 2048:  # 512 float32
+                continue
+            result.append({"embedding": emb_bytes, "bbox": bbox})
+        return result
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _bbox_str(bbox: list) -> str:
+    """Convert [x1, y1, x2, y2] to 'x1,y1,x2,y2' CSV string."""
+    return ",".join(str(int(v)) for v in bbox)
+
+
 @ingest_router.post("/events/ingest", summary="Receive a detection event from the detector")
 async def ingest_event(
     image: UploadFile = File(...),
     camera: str = Form("garage"),
     ts: str = Form(...),
     count: int = Form(1),
+    # Optional primary face embedding: base64 of 512 float32 (.tobytes() → 2048 bytes).
+    embedding: str = Form(""),
+    # Optional multi-face list (Phase 2): JSON string [{embedding (b64), bbox:[x1,y1,x2,y2]}, ...].
+    faces: str = Form(""),
     x_ingest_token: str = Header(default=""),
     db: AsyncSession = Depends(get_db),
 ):
     """Store a detection photo (full 720p + 150px thumb) and index it in the DB.
-    Authenticated with a shared token (the PC detector can't do a browser login)."""
+    Authenticated with a shared token (the PC detector can't do a browser login).
+
+    When the 'faces' field is present, inserts one EventFace row per detected face
+    (ordered by size desc) for multi-face labelling (Phase 2).
+    """
     if not settings.CCTV_INGEST_TOKEN or x_ingest_token != settings.CCTV_INGEST_TOKEN:
         raise HTTPException(status_code=401, detail="Token de ingesta inválido.")
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}", ts):
@@ -554,12 +596,87 @@ async def ingest_event(
         os.path.join(_events_dir(), name),
         os.path.join(_events_thumbs_dir(), name),
     )
-    db.add(DetectionEvent(
+    emb_bytes: bytes | None = None
+    if embedding:
+        try:
+            emb_bytes = base64.b64decode(embedding)
+        except Exception:  # noqa: BLE001 — bad base64 must not lose the event
+            emb_bytes = None
+    event = DetectionEvent(
         camera=cam, ts=ts, start=_parse_seg_ts(ts),
         count=count, file=name, has_thumb=has_thumb,
-    ))
+        embedding=emb_bytes,
+    )
+    db.add(event)
+    await db.flush()  # populate event.id before inserting EventFace rows
+
+    faces_parsed = _parse_faces_field(faces)
+    for idx, face in enumerate(faces_parsed):
+        db.add(EventFace(
+            event_id=event.id,
+            face_idx=idx,
+            embedding=face["embedding"],
+            bbox=_bbox_str(face["bbox"]),
+        ))
+
     await db.commit()
     return {"ok": True, "file": name}
+
+
+@ingest_router.post("/events/embedding", summary="Backfill an embedding for an existing event")
+async def set_event_embedding(
+    camera: str = Body(...),
+    ts: str = Body(...),
+    embedding: str = Body(...),
+    faces: str = Body(""),
+    x_ingest_token: str = Header(default=""),
+    db: AsyncSession = Depends(get_db),
+):
+    """Find the detection event at (camera, ts) and store its face embedding.
+
+    Used by backfill_embeddings.py to attach embeddings to events that were
+    ingested before the PC side started sending them. body: JSON
+    {camera, ts, embedding (base64 of 512 float32), faces (optional JSON string)}.
+
+    When 'faces' is provided, existing EventFace rows for the event are replaced
+    with the new list (Phase 2 backfill).
+    """
+    if not settings.CCTV_INGEST_TOKEN or x_ingest_token != settings.CCTV_INGEST_TOKEN:
+        raise HTTPException(status_code=401, detail="Token de ingesta inválido.")
+    try:
+        emb_bytes = base64.b64decode(embedding)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="embedding base64 inválido.")
+    cam = re.sub(r"[^a-z0-9]", "", camera.lower()) or "garage"
+    row = await db.execute(
+        select(DetectionEvent)
+        .where(DetectionEvent.camera == cam, DetectionEvent.ts == ts)
+        .limit(1)
+    )
+    event = row.scalars().first()
+    if event is None:
+        return {"ok": True, "matched": False}
+
+    event.embedding = emb_bytes
+
+    # Phase 2: replace EventFace rows when faces payload is present.
+    faces_parsed = _parse_faces_field(faces)
+    if faces_parsed:
+        old_rows = await db.execute(
+            select(EventFace).where(EventFace.event_id == event.id)
+        )
+        for old in old_rows.scalars().all():
+            await db.delete(old)
+        for idx, face in enumerate(faces_parsed):
+            db.add(EventFace(
+                event_id=event.id,
+                face_idx=idx,
+                embedding=face["embedding"],
+                bbox=_bbox_str(face["bbox"]),
+            ))
+
+    await db.commit()
+    return {"ok": True, "matched": True}
 
 
 _SEGMENT_SECONDS = 600  # recording segments are 10 minutes
@@ -609,6 +726,7 @@ async def list_events(
     for e in events:
         web_ready, has_clip = match(e.camera, e.start)
         out.append({
+            "id": e.id,
             "camera": e.camera,
             "ts": e.ts,
             "count": e.count,
@@ -616,8 +734,373 @@ async def list_events(
             "start": e.start.isoformat(),
             "web_ready": web_ready,
             "has_clip": has_clip,
+            "person_name": e.person_name,
         })
     return out
+
+
+# ---------------------------------------------------------------------------
+# Face DB endpoint — the PC pulls known embeddings from the Pi.
+# ---------------------------------------------------------------------------
+
+@ingest_router.get("/faces/db", summary="Export all known face embeddings (for the PC detector)")
+async def get_faces_db(
+    x_ingest_token: str = Header(default=""),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return all rows from cctv_known_faces as base64 embeddings.
+
+    The PC detector calls this on startup and periodically (TTL-based) to
+    merge Pi-side known faces with its local NPZ database.
+    """
+    if not settings.CCTV_INGEST_TOKEN or x_ingest_token != settings.CCTV_INGEST_TOKEN:
+        raise HTTPException(status_code=401, detail="Token de ingesta inválido.")
+    rows = await db.execute(select(KnownFace))
+    faces = [
+        {
+            "name": f.name,
+            "embedding": base64.b64encode(f.embedding).decode(),
+        }
+        for f in rows.scalars().all()
+    ]
+    return {"faces": faces}
+
+
+# ---------------------------------------------------------------------------
+# Per-event face suggestion and label endpoints.
+# ---------------------------------------------------------------------------
+
+def _cosine_suggest(embedding_bytes: bytes, faces: list) -> dict | None:
+    """Find the closest known face using cosine similarity (dot product of L2-normed vectors).
+
+    Returns {"name": str, "score": float} or None if no faces are available.
+    Runs synchronously — embeddings are small (512 floats), fast to compute.
+    """
+    if not faces:
+        return None
+    try:
+        query = np.frombuffer(embedding_bytes, dtype=np.float32)  # (512,)
+        norm = np.linalg.norm(query)
+        if norm > 0:
+            query = query / norm
+        embeddings = np.stack([
+            np.frombuffer(f.embedding, dtype=np.float32) for f in faces
+        ])  # (N, 512)
+        # Rows are already L2-normalised (stored that way from InsightFace).
+        sims = embeddings @ query  # (N,)
+        best_idx = int(np.argmax(sims))
+        return {"name": faces[best_idx].name, "score": float(sims[best_idx])}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@router.get("/events/{event_id}/suggest", summary="Suggest who appears in a detection event")
+async def suggest_event_label(
+    event_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Compute a name suggestion for the event using cosine similarity against cctv_known_faces.
+
+    Returns the best match (or null if the event has no embedding or there are no known faces)
+    plus the list of unique known names for the label dropdown.
+    """
+    event = await db.get(DetectionEvent, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="Evento no encontrado.")
+
+    rows = await db.execute(select(KnownFace))
+    known = rows.scalars().all()
+
+    # Sorted unique names for the dropdown, regardless of whether we have an embedding.
+    people = sorted({f.name for f in known})
+
+    suggestion = None
+    if event.embedding and known:
+        suggestion = _cosine_suggest(event.embedding, known)
+
+    return {"suggestion": suggestion, "people": people}
+
+
+class LabelBody(BaseModel):
+    name: str
+
+
+@router.post("/events/{event_id}/label", summary="Label a detection event with a person name")
+async def label_event(
+    event_id: int,
+    body: LabelBody,
+    db: AsyncSession = Depends(get_db),
+):
+    """Set the person_name on a detection event and optionally enroll the face embedding.
+
+    If the event has an embedding, an entry is upserted into cctv_known_faces
+    (keyed on source_event_id so re-labelling the same event doesn't add duplicates).
+    Allows re-labelling: calling this again with a different name updates both the event
+    and the known_face row.
+    """
+    name = body.name.strip()[:64]
+    if not name:
+        raise HTTPException(status_code=400, detail="El nombre no puede estar vacío.")
+
+    event = await db.get(DetectionEvent, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="Evento no encontrado.")
+
+    event.person_name = name
+
+    if event.embedding:
+        # Upsert by source_event_id: update the existing row if present, insert otherwise.
+        existing = await db.execute(
+            select(KnownFace).where(KnownFace.source_event_id == event_id).limit(1)
+        )
+        known = existing.scalars().first()
+        if known is not None:
+            known.name = name
+            known.embedding = event.embedding
+        else:
+            db.add(KnownFace(
+                name=name,
+                embedding=event.embedding,
+                source_event_id=event_id,
+            ))
+
+    await db.commit()
+    return {"ok": True, "name": name}
+
+
+@router.get("/events/{event_id}/faces", summary="List all faces in a detection event")
+async def list_event_faces(
+    event_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the faces stored for a detection event, with per-face identity suggestions.
+
+    Each face entry includes its bounding box, current label (if any), and the best
+    cosine-similarity suggestion from cctv_known_faces.
+
+    For events ingested before Phase 2 (no EventFace rows) but that have a primary
+    embedding, a synthetic face_idx=0 entry is returned so the caller always gets a
+    usable list.
+
+    Response: {
+        "faces": [{"face_idx", "bbox", "person_name", "suggestion"}],
+        "people": [<unique known names>]
+    }
+    """
+    event = await db.get(DetectionEvent, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="Evento no encontrado.")
+
+    known_rows = await db.execute(select(KnownFace))
+    known = known_rows.scalars().all()
+    people = sorted({f.name for f in known})
+
+    face_rows_result = await db.execute(
+        select(EventFace)
+        .where(EventFace.event_id == event_id)
+        .order_by(EventFace.face_idx)
+    )
+    face_rows = face_rows_result.scalars().all()
+
+    if face_rows:
+        faces_out = []
+        for ef in face_rows:
+            suggestion = _cosine_suggest(ef.embedding, known) if known else None
+            # Parse stored "x1,y1,x2,y2" back to list of ints.
+            try:
+                bbox = [int(v) for v in ef.bbox.split(",")]
+            except Exception:  # noqa: BLE001
+                bbox = []
+            faces_out.append({
+                "face_idx": ef.face_idx,
+                "bbox": bbox,
+                "person_name": ef.person_name,
+                "suggestion": suggestion,
+            })
+    elif event.embedding:
+        # Legacy event: synthesise a single face entry from the primary embedding.
+        suggestion = _cosine_suggest(event.embedding, known) if known else None
+        faces_out = [{
+            "face_idx": 0,
+            "bbox": [],  # no bbox for legacy events
+            "person_name": event.person_name,
+            "suggestion": suggestion,
+        }]
+    else:
+        faces_out = []
+
+    return {"faces": faces_out, "people": people}
+
+
+class FaceLabelBody(BaseModel):
+    name: str
+
+
+@router.post("/events/{event_id}/faces/{face_idx}/label",
+             summary="Label a specific face in a detection event")
+async def label_event_face(
+    event_id: int,
+    face_idx: int,
+    body: FaceLabelBody,
+    db: AsyncSession = Depends(get_db),
+):
+    """Set the person_name for the face at (event_id, face_idx) and enroll it
+    as a known face.
+
+    If no EventFace row exists for that (event_id, face_idx), returns 404.
+    After labelling, DetectionEvent.person_name is updated to a summary of all
+    labelled faces in the event (comma-separated unique names) so the gallery
+    badge stays current.
+
+    Response: {"ok": True, "name": str, "summary": str}
+    """
+    name = body.name.strip()[:64]
+    if not name:
+        raise HTTPException(status_code=400, detail="El nombre no puede estar vacío.")
+
+    # Fetch the specific face row.
+    result = await db.execute(
+        select(EventFace)
+        .where(EventFace.event_id == event_id, EventFace.face_idx == face_idx)
+        .limit(1)
+    )
+    ef = result.scalars().first()
+    if ef is None:
+        raise HTTPException(status_code=404, detail="Cara no encontrada en este evento.")
+
+    ef.person_name = name
+
+    # Upsert KnownFace: avoid duplicating the same face+name from the same event.
+    # Key: (source_event_id, name) — allows the same event to contribute several
+    # people (one known-face row per distinct name within the event).
+    existing = await db.execute(
+        select(KnownFace)
+        .where(KnownFace.source_event_id == event_id, KnownFace.name == name)
+        .limit(1)
+    )
+    known = existing.scalars().first()
+    if known is not None:
+        # Update the embedding (might be the best face of several with the same name).
+        known.embedding = ef.embedding
+    else:
+        db.add(KnownFace(
+            name=name,
+            embedding=ef.embedding,
+            source_event_id=event_id,
+        ))
+
+    # Rebuild the event-level person_name summary from all labelled faces.
+    all_faces_result = await db.execute(
+        select(EventFace)
+        .where(EventFace.event_id == event_id)
+        .order_by(EventFace.face_idx)
+    )
+    all_faces = all_faces_result.scalars().all()
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for f in all_faces:
+        if f.person_name and f.person_name not in seen_set:
+            seen.append(f.person_name)
+            seen_set.add(f.person_name)
+    summary = ", ".join(seen)
+
+    # Update the event summary badge.
+    event = await db.get(DetectionEvent, event_id)
+    if event is not None:
+        event.person_name = summary or None
+
+    await db.commit()
+    return {"ok": True, "name": name, "summary": summary}
+
+
+@router.delete("/events/{event_id}/faces/{face_idx}/label",
+               summary="Remove the label from a specific face")
+async def unlabel_event_face(
+    event_id: int,
+    face_idx: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Clear the person_name of one face and drop its known-face enrollment — unless
+    another face in the same event still carries that same name. Rebuilds the event
+    summary badge afterwards."""
+    result = await db.execute(
+        select(EventFace)
+        .where(EventFace.event_id == event_id, EventFace.face_idx == face_idx)
+        .limit(1)
+    )
+    ef = result.scalars().first()
+    if ef is None:
+        raise HTTPException(status_code=404, detail="Cara no encontrada en este evento.")
+
+    old_name = ef.person_name
+    ef.person_name = None
+
+    if old_name:
+        # Keep the enrollment only if another face of this event still uses the name.
+        others = await db.execute(
+            select(EventFace).where(
+                EventFace.event_id == event_id,
+                EventFace.face_idx != face_idx,
+                EventFace.person_name == old_name,
+            ).limit(1)
+        )
+        if others.scalars().first() is None:
+            dup = await db.execute(
+                select(KnownFace).where(
+                    KnownFace.source_event_id == event_id,
+                    KnownFace.name == old_name,
+                )
+            )
+            for k in dup.scalars().all():
+                await db.delete(k)
+
+    # Rebuild the event-level summary from the faces that remain labelled.
+    all_faces = (await db.execute(
+        select(EventFace).where(EventFace.event_id == event_id).order_by(EventFace.face_idx)
+    )).scalars().all()
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for f in all_faces:
+        if f.person_name and f.person_name not in seen_set:
+            seen.append(f.person_name)
+            seen_set.add(f.person_name)
+    summary = ", ".join(seen)
+    event = await db.get(DetectionEvent, event_id)
+    if event is not None:
+        event.person_name = summary or None
+
+    await db.commit()
+    return {"ok": True, "summary": summary}
+
+
+@router.delete("/events/{event_id}/label", summary="Remove the manual/event-level label")
+async def unlabel_event(
+    event_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Clear an event's person_name (used for events with no detected faces) and drop
+    any known-face enrollment created from this event that no labelled face still needs."""
+    event = await db.get(DetectionEvent, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="Evento no encontrado.")
+
+    event.person_name = None
+
+    # Names still used by labelled faces of this event keep their enrollment.
+    kept = await db.execute(
+        select(EventFace.person_name).where(
+            EventFace.event_id == event_id, EventFace.person_name.isnot(None)
+        )
+    )
+    kept_names = {n for (n,) in kept.all() if n}
+
+    dup = await db.execute(select(KnownFace).where(KnownFace.source_event_id == event_id))
+    for k in dup.scalars().all():
+        if k.name not in kept_names:
+            await db.delete(k)
+
+    await db.commit()
+    return {"ok": True}
 
 
 @router.get("/events/img/{name}", summary="A detection event image")

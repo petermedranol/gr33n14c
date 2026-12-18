@@ -2,8 +2,12 @@
 Description=Run the Greeniac CCTV R2 backup periodically
 
 [Timer]
-OnBootSec=2min
-OnUnitActiveSec=5min
+# Every 2 h, not every 5 min. A full backup run takes ~1 h, so a 5-min interval
+# meant it ran back-to-back forever, keeping the exFAT USB disk permanently busy and
+# freezing the dashboard. 2 h leaves the disk idle between runs (off-site footage is
+# at most ~2 h behind, which is fine for off-site safety).
+OnBootSec=5min
+OnUnitActiveSec=2h
 Persistent=true
 
 [Install]

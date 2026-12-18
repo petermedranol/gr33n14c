@@ -469,6 +469,11 @@
             <option value="archived">Archivado (4K)</option>
             <option value="none">Sin video</option>
           </select>
+          <select class="dt-select" [value]="evPerson()" (change)="setEvPerson($any($event.target).value)">
+            <option value="">Cualquier persona</option>
+            <option value="__none__">Sin etiquetar</option>
+            @for (p of evPeopleOptions(); track p) { <option [value]="p">{{ p }}</option> }
+          </select>
         </div>
 
         @if (evFiltered().length === 0) {
@@ -482,12 +487,13 @@
                   <th>Cámara</th>
                   <th>Fecha y hora</th>
                   <th>Personas</th>
+                  <th>Persona</th>
                   <th>Video</th>
                   <th></th>
                 </tr>
               </thead>
               <tbody>
-                @for (ev of evPageItems(); track ev.file) {
+                @for (ev of evPageItems(); track ev.id) {
                   <tr>
                     <td class="dt-col-img">
                       <img class="dt-thumb" [src]="eventThumb(ev.file)" alt="Detección" loading="lazy"
@@ -496,6 +502,18 @@
                     <td>{{ camLabel(ev.camera) }}</td>
                     <td class="dt-nowrap">{{ formatDateTime(ev.start) }}</td>
                     <td><span class="dt-count"><lucide-icon name="user" [size]="13"></lucide-icon> {{ ev.count }}</span></td>
+                    <td>
+                      @if (ev.person_name) {
+                        <span class="evt-person-badge">{{ ev.person_name }}</span>
+                        <button class="evt-relabel-btn" (click)="openLabelDialog(ev)" title="Corregir etiqueta">
+                          <lucide-icon name="pencil" [size]="11"></lucide-icon>
+                        </button>
+                      } @else {
+                        <button class="evt-label-btn" (click)="openLabelDialog(ev)">
+                          <lucide-icon name="user-round-search" [size]="12"></lucide-icon> ¿Quién es?
+                        </button>
+                      }
+                    </td>
                     <td>
                       @switch (videoStatus(ev.start, ev.web_ready, ev.has_clip)) {
                         @case ('ready')    { <span class="dt-pill ok"><lucide-icon name="check" [size]="12"></lucide-icon> Listo</span> }
@@ -806,6 +824,190 @@
     <div class="lightbox" (click)="closeLightbox()">
       <button class="lightbox-close" (click)="closeLightbox()" aria-label="Cerrar">✕</button>
       <img class="lightbox-img" [src]="lightboxImg()" alt="Detección" (click)="$event.stopPropagation()" />
+    </div>
+  }
+
+  <!-- ─── Diálogo: etiquetar a cada persona del evento (multi-cara) ─── -->
+  @if (labelEvent()) {
+    <div class="cam-modal-backdrop" (click)="closeLabelDialog()">
+      <div class="cam-modal label-modal" (click)="$event.stopPropagation()">
+        <!-- Cabecera -->
+        <div class="cm-head">
+          <h3 class="cm-title">
+            <lucide-icon name="user-check" [size]="16"></lucide-icon> Etiquetar personas
+          </h3>
+          <button class="cm-close" (click)="closeLabelDialog()" aria-label="Cerrar">✕</button>
+        </div>
+
+        <div class="cm-body label-body">
+          <!-- Meta del evento -->
+          <div class="label-meta-row">
+            <span class="label-cam">
+              <lucide-icon name="camera" [size]="13"></lucide-icon> {{ camLabel(labelEvent()!.camera) }}
+            </span>
+            <span class="label-date">{{ formatDateTime(labelEvent()!.start) }}</span>
+            <span class="label-count">
+              <lucide-icon name="user" [size]="13"></lucide-icon> {{ labelEvent()!.count }} persona(s)
+            </span>
+          </div>
+
+          @if (labelLoading()) {
+            <p class="muted-msg">Cargando caras…</p>
+          }
+
+          <!-- Error -->
+          @if (labelError()) {
+            <p class="error-msg label-err">{{ labelError() }}</p>
+          }
+
+          <!-- Una tarjeta por cara detectada -->
+          @for (f of labelFaces(); track f.face_idx) {
+            <div class="face-row" [class.is-saved]="f.saved">
+              <!-- Recorte de la cara (o miniatura completa si no hay bbox) -->
+              @if (f.bbox.length >= 4) {
+                <div class="face-crop" [ngStyle]="faceCropStyle(f)"></div>
+              } @else {
+                <div class="face-crop">
+                  <img class="face-crop-img" [src]="eventThumb(labelEvent()!.file)" alt="Detección" />
+                </div>
+              }
+
+              <!-- Campos de esta cara -->
+              <div class="face-fields">
+                <!-- Chips de un toque -->
+                @if (labelPeople().length) {
+                  <div class="label-chips">
+                    @for (p of labelPeople(); track p) {
+                      <button
+                        type="button"
+                        class="label-chip"
+                        [class.active]="f.input === p"
+                        [disabled]="f.saving"
+                        (click)="pickPerson(f, p)"
+                      >{{ p }}</button>
+                    }
+                  </div>
+                }
+
+                <!-- Input + datalist -->
+                <input
+                  class="label-input"
+                  type="text"
+                  list="label-people-list"
+                  placeholder="Escribe o selecciona un nombre…"
+                  [ngModel]="f.input"
+                  (ngModelChange)="setFaceInput(f, $event)"
+                  [disabled]="f.saving"
+                  autocomplete="off"
+                />
+
+                <!-- Sugerencia automática -->
+                @if (f.suggestion) {
+                  <div class="face-suggestion">
+                    <lucide-icon name="sparkles" [size]="13"></lucide-icon>
+                    Sugerencia: <strong>{{ f.suggestion.name }}</strong>
+                    ({{ (f.suggestion.score * 100) | number:'1.0-0' }}%)
+                    <button class="label-use-btn" [disabled]="f.saving"
+                      (click)="setFaceInput(f, f.suggestion.name)">Usar</button>
+                  </div>
+                }
+
+                <!-- Guardar / estado -->
+                <div class="face-actions">
+                  <button class="dt-btn label-save-btn"
+                    [disabled]="!f.input.trim() || f.saving"
+                    (click)="saveFaceLabel(f)">
+                    @if (f.saving) {
+                      <lucide-icon name="rotate-cw" [size]="13"></lucide-icon> Guardando…
+                    } @else {
+                      <lucide-icon name="check" [size]="13"></lucide-icon> Guardar
+                    }
+                  </button>
+                  @if (f.person_name) {
+                    <button class="face-remove-btn"
+                      [disabled]="f.saving"
+                      (click)="removeFaceLabel(f)"
+                      title="Quitar etiqueta">
+                      <lucide-icon name="trash-2" [size]="13"></lucide-icon> Quitar
+                    </button>
+                  }
+                  @if (f.saved) {
+                    <span class="face-saved"><lucide-icon name="check" [size]="13"></lucide-icon> Guardado</span>
+                  }
+                </div>
+              </div>
+            </div>
+          }
+
+          <!-- Sin caras: etiquetado manual por texto libre -->
+          @if (!labelLoading() && labelFaces().length === 0) {
+            <div class="label-manual">
+              <p class="label-hint">
+                No se detectó rostro. Etiqueta a mano quién es (puedes poner varios separados por coma):
+              </p>
+
+              @if (labelPeople().length) {
+                <div class="label-chips">
+                  @for (p of labelPeople(); track p) {
+                    <button
+                      type="button"
+                      class="label-chip"
+                      [disabled]="labelManualSaving()"
+                      (click)="addManualName(p)"
+                    >{{ p }}</button>
+                  }
+                </div>
+              }
+
+              <input
+                class="label-input"
+                type="text"
+                list="label-people-list"
+                placeholder="Escribe o selecciona uno o más nombres…"
+                [ngModel]="labelManualName()"
+                (ngModelChange)="labelManualName.set($event)"
+                [disabled]="labelManualSaving()"
+                autocomplete="off"
+              />
+
+              <div class="label-actions">
+                <button class="dt-btn" (click)="closeLabelDialog()">Cerrar</button>
+                @if (labelEvent()?.person_name) {
+                  <button class="face-remove-btn"
+                    [disabled]="labelManualSaving()"
+                    (click)="removeManualLabel()"
+                    title="Quitar etiqueta">
+                    <lucide-icon name="trash-2" [size]="13"></lucide-icon> Quitar etiqueta
+                  </button>
+                }
+                <button class="dt-btn label-save-btn"
+                  [disabled]="!labelManualName().trim() || labelManualSaving()"
+                  (click)="saveManualLabel()">
+                  @if (labelManualSaving()) {
+                    <lucide-icon name="rotate-cw" [size]="13"></lucide-icon> Guardando…
+                  } @else {
+                    <lucide-icon name="check" [size]="13"></lucide-icon> Guardar
+                  }
+                </button>
+              </div>
+            </div>
+          }
+
+          <!-- Nombres conocidos (compartido por todas las caras) -->
+          <datalist id="label-people-list">
+            @for (p of labelPeople(); track p) {
+              <option [value]="p"></option>
+            }
+          </datalist>
+
+          <!-- Cerrar (el modo manual trae sus propios botones) -->
+          @if (labelLoading() || labelFaces().length > 0) {
+            <div class="label-actions">
+              <button class="dt-btn" (click)="closeLabelDialog()">Cerrar</button>
+            </div>
+          }
+        </div>
+      </div>
     </div>
   }
 

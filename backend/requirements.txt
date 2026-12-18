@@ -9,3 +9,4 @@ pydantic-settings
 pydantic[email]
 python-multipart
 pillow
+numpy  # cosine similarity for face-identity suggestions (pc_watchdog/faces endpoints)

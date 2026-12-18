@@ -21,6 +21,7 @@ from sqlalchemy import (
     Float,
     Index,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
     func,
@@ -28,6 +29,36 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
+
+
+class EventFace(Base):
+    """One detected face within a detection event (multi-face support, Phase 2).
+
+    Each row stores the embedding, bounding box, and optional label for a single
+    face found in the event image.  Faces are ordered by bounding-box area
+    (largest first) so face_idx=0 is always the most prominent face.
+    """
+
+    __tablename__ = "cctv_event_faces"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    # Foreign key (soft — no FK constraint to keep migrations simple).
+    event_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    # 0 = largest face in the image, 1 = second largest, …
+    face_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Raw 512 float32 embedding (2048 bytes).  L2-normalised from InsightFace.
+    embedding: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # Bounding box as comma-separated ints: "x1,y1,x2,y2"
+    bbox: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Human-readable label set via the /faces/{idx}/label endpoint.
+    person_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_cctv_event_faces_event_id", "event_id"),
+    )
 
 
 class Recording(Base):
@@ -80,12 +111,40 @@ class DetectionEvent(Base):
     file: Mapped[str] = mapped_column(String(128), nullable=False)
     # Whether a thumbnail file exists alongside it (events/thumbs/<file>).
     has_thumb: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Face embedding (512 float32 = 2048 bytes), base64-decoded on ingest.
+    # Null until the PC pushes an embedding for this event.
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    # Human-readable label set via the /label endpoint (e.g. "Pedro").
+    person_name: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
     __table_args__ = (
         Index("ix_cctv_detection_events_camera_start", "camera", "start"),
+    )
+
+
+class KnownFace(Base):
+    """A labelled face embedding used for identity suggestion.
+
+    Each row is one person's face vector, derived from a tagged detection event.
+    The Pi side uses these to suggest who appears in new events (cosine similarity,
+    no GPU required — pure numpy). The PC side fetches them to run real-time
+    classification inside the detect loop.
+    """
+
+    __tablename__ = "cctv_known_faces"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    # Person name (display label), e.g. "Pedro".
+    name: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    # Raw 512 float32 embedding (2048 bytes). L2-normalised so cosine = dot product.
+    embedding: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # Detection event this embedding came from (optional backlink for upsert by source).
+    source_event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

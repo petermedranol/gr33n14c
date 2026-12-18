@@ -12,6 +12,7 @@ import {
   inject,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { LucideAngularModule } from 'lucide-angular';
 import { HttpClient } from '@angular/common/http';
 import Hls from 'hls.js';
@@ -38,6 +39,7 @@ interface Recording {
 }
 
 interface DetectionEvent {
+  id: number;
   camera: string;
   ts: string;
   count: number;
@@ -45,6 +47,7 @@ interface DetectionEvent {
   start: string;       // ISO datetime
   web_ready?: boolean; // the segment holding it has a browser-playable copy
   has_clip?: boolean;  // a recording still covers this moment (false = clip gone)
+  person_name?: string | null;
 }
 
 interface BarkEvent {
@@ -57,6 +60,17 @@ interface BarkEvent {
   start: string;       // ISO datetime
   web_ready?: boolean; // the segment holding it has a browser-playable copy
   has_clip?: boolean;  // a recording still covers this moment (false = clip gone)
+}
+
+// A single detected face inside a detection event, as shown/edited in the label dialog.
+interface LabelFace {
+  face_idx: number;
+  bbox: number[];                                   // [x1,y1,x2,y2] in the full 1280x720 image, or [] for old events
+  person_name: string | null;
+  suggestion: { name: string; score: number } | null;
+  input: string;                                    // the name being typed/picked for this face
+  saving: boolean;
+  saved: boolean;
 }
 
 // ─── Camera selector type ────────────────────────────────────────────────────
@@ -89,7 +103,7 @@ interface CameraTab {
 @Component({
   selector: 'app-camera',
   standalone: true,
-  imports: [CommonModule, LucideAngularModule, HlsTileComponent, RecPlayerComponent],
+  imports: [CommonModule, FormsModule, LucideAngularModule, HlsTileComponent, RecPlayerComponent],
   templateUrl: './camera.component.html',
   styleUrl: './camera.component.scss',
 })
@@ -168,6 +182,19 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   eventsError = signal<string | null>(null);
   // Map of recording filename → detection events that fall inside its 10-min window.
   private recEventsMap = signal<Record<string, DetectionEvent[]>>({});
+
+  // ─── Label dialog (etiquetar quién es cada persona del evento) ─────────────
+  // A detection can hold several faces; we show each one (its crop, its suggestion
+  // and its own name input) so they can be labeled independently.
+  labelEvent   = signal<DetectionEvent | null>(null);
+  labelFaces   = signal<LabelFace[]>([]);
+  labelPeople  = signal<string[]>([]);
+  labelLoading = signal<boolean>(false);
+  labelError   = signal<string | null>(null);
+  // Manual labeling fallback: used when no face was detected (person facing away /
+  // too dark). We label the whole event by free text instead of per-face.
+  labelManualName   = signal<string>('');
+  labelManualSaving = signal<boolean>(false);
 
   // Lightbox (full-screen image preview).
   lightboxImg = signal<string | null>(null);
@@ -773,6 +800,215 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       });
   }
 
+  /** Open the multi-face label dialog: fetch each detected face of the event with its
+   *  crop bbox + suggestion, and the known people for the one-tap chips/datalist. */
+  openLabelDialog(ev: DetectionEvent): void {
+    this.labelEvent.set(ev);
+    this.labelFaces.set([]);
+    this.labelPeople.set([]);
+    this.labelManualName.set('');
+    this.labelManualSaving.set(false);
+    this.labelError.set(null);
+    this.labelLoading.set(true);
+    this.http
+      .get<{
+        faces: { face_idx: number; bbox: number[]; person_name: string | null; suggestion: { name: string; score: number } | null }[];
+        people: string[];
+      }>(`${this.api}/api/cctv/events/${ev.id}/faces`)
+      .subscribe({
+        next: (res) => {
+          this.labelPeople.set(res.people ?? []);
+          this.labelFaces.set(
+            (res.faces ?? []).map((f) => ({
+              face_idx: f.face_idx,
+              bbox: f.bbox ?? [],
+              person_name: f.person_name ?? null,
+              suggestion: f.suggestion ?? null,
+              input: f.person_name || f.suggestion?.name || '',
+              saving: false,
+              saved: false,
+            }))
+          );
+          // No face detected → prefill the manual input with any existing name so
+          // the user can edit it instead of retyping.
+          if (this.labelFaces().length === 0) {
+            this.labelManualName.set(ev.person_name || '');
+          }
+          this.labelLoading.set(false);
+        },
+        error: () => {
+          // Keep the dialog open so the user sees the error; the list stays empty.
+          this.labelError.set('No se pudieron cargar las caras del evento.');
+          this.labelLoading.set(false);
+        },
+      });
+  }
+
+  /** Save the name typed/picked for a single face, then refresh the event's summary
+   *  badge (names joined by ", ") and the known-people list. */
+  saveFaceLabel(face: LabelFace): void {
+    const ev = this.labelEvent();
+    const name = face.input.trim();
+    if (!ev || !name || face.saving) return;
+    this.labelError.set(null);
+    this.patchFace(face.face_idx, { saving: true, saved: false });
+    this.http
+      .post<{ ok: boolean; name: string; summary: string }>(
+        `${this.api}/api/cctv/events/${ev.id}/faces/${face.face_idx}/label`,
+        { name }
+      )
+      .subscribe({
+        next: (res) => {
+          this.patchFace(face.face_idx, { person_name: res.name, input: res.name, saving: false, saved: true });
+          // The event badge in the table shows the whole-event summary.
+          this.events.update((list) =>
+            list.map((e) => (e.id === ev.id ? { ...e, person_name: res.summary } : e))
+          );
+          // Remember a brand-new name for future chips/datalist.
+          if (!this.labelPeople().includes(res.name)) {
+            this.labelPeople.update((p) => [...p, res.name]);
+          }
+        },
+        error: () => {
+          this.patchFace(face.face_idx, { saving: false });
+          this.labelError.set('No se pudo guardar la etiqueta. Intenta de nuevo.');
+        },
+      });
+  }
+
+  /** Remove the label (and enrollment) of a single already-labeled face, then
+   *  refresh the event's summary badge in the table. */
+  removeFaceLabel(face: LabelFace): void {
+    const ev = this.labelEvent();
+    if (!ev || !face.person_name || face.saving) return;
+    this.labelError.set(null);
+    this.patchFace(face.face_idx, { saving: true, saved: false });
+    this.http
+      .delete<{ ok: boolean; summary: string }>(
+        `${this.api}/api/cctv/events/${ev.id}/faces/${face.face_idx}/label`
+      )
+      .subscribe({
+        next: (res) => {
+          this.patchFace(face.face_idx, { person_name: null, input: '', saving: false, saved: false });
+          // The event badge in the table shows the whole-event summary.
+          this.events.update((list) =>
+            list.map((e) => (e.id === ev.id ? { ...e, person_name: res.summary || null } : e))
+          );
+        },
+        error: () => {
+          this.patchFace(face.face_idx, { saving: false });
+          this.labelError.set('No se pudo quitar la etiqueta. Intenta de nuevo.');
+        },
+      });
+  }
+
+  /** Immutably update one face row in the labelFaces signal. */
+  private patchFace(faceIdx: number, patch: Partial<LabelFace>): void {
+    this.labelFaces.update((faces) =>
+      faces.map((f) => (f.face_idx === faceIdx ? { ...f, ...patch } : f))
+    );
+  }
+
+  /** Select a known person with one tap for a specific face (no auto-save). */
+  pickPerson(face: LabelFace, name: string): void {
+    this.patchFace(face.face_idx, { input: name });
+  }
+
+  /** Bind a face's typed name back into the signal (from the input / datalist). */
+  setFaceInput(face: LabelFace, value: string): void {
+    this.patchFace(face.face_idx, { input: value });
+  }
+
+  /** Inline style that shows just this face's crop from the full event image. The
+   *  bbox is in the 1280x720 source; we size the box to the crop and scale the
+   *  background so the whole frame maps into it (background-size as a % of the box). */
+  faceCropStyle(face: LabelFace): Record<string, string> {
+    const ev = this.labelEvent();
+    const [x1, y1, x2, y2] = face.bbox;
+    const IMG_W = 1280, IMG_H = 720;
+    const w = x2 - x1, h = y2 - y1;
+    if (!ev || face.bbox.length < 4 || w <= 0 || h <= 0) return {};
+    // The square crop box renders the full image scaled so `w`→100% width and
+    // `h`→100% height, then shifted so the face's top-left sits at the box origin.
+    const bgW = (IMG_W / w) * 100;
+    const bgH = (IMG_H / h) * 100;
+    // background-position % places the point (posX% of image) at (posX% of box).
+    const posX = w < IMG_W ? (x1 / (IMG_W - w)) * 100 : 0;
+    const posY = h < IMG_H ? (y1 / (IMG_H - h)) * 100 : 0;
+    return {
+      'background-image': `url('${this.eventImg(ev.file)}')`,
+      'background-size': `${bgW}% ${bgH}%`,
+      'background-position': `${posX}% ${posY}%`,
+      'background-repeat': 'no-repeat',
+    };
+  }
+
+  /** Append a known person to the manual free-text field (comma-separated, no dupes). */
+  addManualName(name: string): void {
+    const parts = this.labelManualName()
+      .split(',')
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    if (!parts.some((p) => p.toLowerCase() === name.toLowerCase())) {
+      parts.push(name);
+    }
+    this.labelManualName.set(parts.join(', '));
+  }
+
+  /** Save a free-text label for the whole event when no face was detected. */
+  saveManualLabel(): void {
+    const ev = this.labelEvent();
+    const name = this.labelManualName().trim();
+    if (!ev || !name || this.labelManualSaving()) return;
+    this.labelError.set(null);
+    this.labelManualSaving.set(true);
+    this.http
+      .post<{ ok: boolean; name: string }>(`${this.api}/api/cctv/events/${ev.id}/label`, { name })
+      .subscribe({
+        next: (res) => {
+          // Update the table badge for this event.
+          this.events.update((list) =>
+            list.map((e) => (e.id === ev.id ? { ...e, person_name: res.name } : e))
+          );
+          this.labelManualSaving.set(false);
+          this.closeLabelDialog();
+        },
+        error: () => {
+          this.labelManualSaving.set(false);
+          this.labelError.set('No se pudo guardar la etiqueta. Intenta de nuevo.');
+        },
+      });
+  }
+
+  /** Remove the event-level (manual) label when no face was detected. */
+  removeManualLabel(): void {
+    const ev = this.labelEvent();
+    if (!ev || !ev.person_name || this.labelManualSaving()) return;
+    this.labelError.set(null);
+    this.labelManualSaving.set(true);
+    this.http
+      .delete<{ ok: boolean }>(`${this.api}/api/cctv/events/${ev.id}/label`)
+      .subscribe({
+        next: () => {
+          // Clear the table badge for this event.
+          this.events.update((list) =>
+            list.map((e) => (e.id === ev.id ? { ...e, person_name: null } : e))
+          );
+          this.labelManualName.set('');
+          this.labelManualSaving.set(false);
+          this.closeLabelDialog();
+        },
+        error: () => {
+          this.labelManualSaving.set(false);
+          this.labelError.set('No se pudo quitar la etiqueta. Intenta de nuevo.');
+        },
+      });
+  }
+
+  closeLabelDialog(): void {
+    this.labelEvent.set(null);
+  }
+
   /** Correlate each recording segment with the detection events inside it. */
   private computeRecEvents(): void {
     const cam = this.activeCamera();
@@ -853,18 +1089,34 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   evCam    = signal('');   // '' = todas
   evDate   = signal('');   // '' = todas
   evStatus = signal('');   // '' | ready | archived | processing
+  evPerson = signal('');   // '' = todas | '__none__' = sin etiquetar | nombre
   evPage   = signal(1);
 
   evCamOptions  = computed(() => Array.from(new Set(this.events().map((e) => e.camera))));
   evDateOptions = computed(() => Array.from(new Set(this.events().map((e) => e.start.slice(0, 10)))));
+  evPeopleOptions = computed(() => {
+    const names = new Set<string>();
+    for (const e of this.events()) {
+      for (const n of (e.person_name || '').split(', ')) {
+        const name = n.trim();
+        if (name) names.add(name);
+      }
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  });
 
   evFiltered = computed(() => {
     const term = this.evSearch().toLowerCase().trim();
-    const cam = this.evCam(), date = this.evDate(), status = this.evStatus();
+    const cam = this.evCam(), date = this.evDate(), status = this.evStatus(), person = this.evPerson();
     return this.events().filter((e) => {
       if (cam && e.camera !== cam) return false;
       if (date && !e.start.startsWith(date)) return false;
       if (status && this.videoStatus(e.start, e.web_ready, e.has_clip) !== status) return false;
+      if (person === '__none__') {
+        if (e.person_name) return false;
+      } else if (person) {
+        if (!(e.person_name || '').split(', ').includes(person)) return false;
+      }
       if (term) {
         const hay = `${this.camLabel(e.camera)} ${this.formatDateTime(e.start)} ${e.count}`.toLowerCase();
         if (!hay.includes(term)) return false;
@@ -882,6 +1134,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   setEvCam(v: string):    void { this.evCam.set(v);    this.evPage.set(1); }
   setEvDate(v: string):   void { this.evDate.set(v);   this.evPage.set(1); }
   setEvStatus(v: string): void { this.evStatus.set(v); this.evPage.set(1); }
+  setEvPerson(v: string): void { this.evPerson.set(v); this.evPage.set(1); }
   evPrev(): void { this.evPage.set(Math.max(1, this.evPage() - 1)); }
   evNext(): void { this.evPage.set(Math.min(this.evTotalPages(), this.evPage() + 1)); }
 
@@ -976,6 +1229,8 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   onEscape(): void {
     if (this.lightboxImg()) {
       this.closeLightbox();
+    } else if (this.labelEvent()) {
+      this.closeLabelDialog();
     } else if (this.modalCam()) {
       this.closeCamModal();
     }
