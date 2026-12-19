@@ -65,8 +65,11 @@ _EVENT_RE = re.compile(
 
 # Camera registry. Extend with more cameras as they are integrated.
 CAMERAS: dict[str, dict] = {
-    "garage": {"name": "Garage", "rtsp": settings.GARAGE_RTSP_URL},
+    "garage": {"name": "Rasmus", "rtsp": settings.GARAGE_RTSP_URL},
     "patiopapas": {"name": "Patio Papás", "rtsp": settings.PATIOPAPAS_RTSP_URL},
+    "pasillo": {"name": "Pasillo", "rtsp": settings.PASILLO_RTSP_URL},
+    "cam1": {"name": "Patio Papás 2", "rtsp": settings.CAM1_RTSP_URL},
+    "cam2": {"name": "Garage", "rtsp": settings.CAM2_RTSP_URL},
     # Nevería 321: cloud camera, recorded on the PC and pushed here. No live RTSP
     # (its cloud stream only passes through, can't be decoded for live) — recordings
     # only. The dashboard tab shows them (download + browser playback via web copies).
@@ -88,6 +91,11 @@ _TRANSCODE_CHUNK = 64 * 1024
 # Protected media must never be cached by a CDN (Cloudflare) — otherwise a cached
 # .jpg/.mp4 would be served to anyone, bypassing the session check.
 _NO_CACHE = {"Cache-Control": "no-store, private"}
+# Event/bark snapshots are immutable (a given filename always maps to the same image),
+# so let the BROWSER cache them for a long time. "private" keeps them out of the shared
+# CDN (no leaking across users) while killing the re-download of every thumbnail on each
+# page load — the main cause of slow remote viewing over the Cloudflare tunnel.
+_IMG_CACHE = {"Cache-Control": "private, max-age=31536000, immutable"}
 
 # Image size caps. The detector pushes up to 4K annotated JPEGs over a small WiFi
 # uplink to a weak Pi; the gallery shows the thumb at ~92px and the full at modest
@@ -1112,11 +1120,11 @@ def get_event_image(name: str, thumb: bool = Query(False, description="Serve a s
     if thumb:
         tpath = os.path.normpath(os.path.join(base, "thumbs", name))
         if tpath.startswith(base + os.sep) and os.path.isfile(tpath):
-            return FileResponse(tpath, media_type="image/jpeg", headers=_NO_CACHE)
+            return FileResponse(tpath, media_type="image/jpeg", headers=_IMG_CACHE)
     path = os.path.normpath(os.path.join(base, name))
     if not path.startswith(base + os.sep) or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Evento no encontrado.")
-    return FileResponse(path, media_type="image/jpeg", headers=_NO_CACHE)
+    return FileResponse(path, media_type="image/jpeg", headers=_IMG_CACHE)
 
 
 # ---------------------------------------------------------------------------
@@ -1231,11 +1239,11 @@ def get_bark_img(name: str, thumb: bool = Query(False, description="Serve a smal
     if thumb:
         tpath = os.path.normpath(os.path.join(base, "thumbs", name))
         if tpath.startswith(base + os.sep) and os.path.isfile(tpath):
-            return FileResponse(tpath, media_type="image/jpeg", headers=_NO_CACHE)
+            return FileResponse(tpath, media_type="image/jpeg", headers=_IMG_CACHE)
     path = os.path.normpath(os.path.join(base, name))
     if not path.startswith(base + os.sep) or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Imagen no encontrada.")
-    return FileResponse(path, media_type="image/jpeg", headers=_NO_CACHE)
+    return FileResponse(path, media_type="image/jpeg", headers=_IMG_CACHE)
 
 
 @router.get("/bark/threshold", summary="Get the bark alert threshold")

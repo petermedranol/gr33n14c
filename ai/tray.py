@@ -33,8 +33,13 @@ _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SERVICES = [
     {"label": "Detector personas (Garage)",    "script": "detect.py",            "log": "detector.log"},
     {"label": "Detector personas (Patio)",     "script": "detect_patiopapas.py", "log": "detector_patiopapas.log"},
+    {"label": "Detector personas (Pasillo)",   "script": "detect_pasillo.py",    "log": "detector_pasillo.log"},
     {"label": "Ladridos (Garage)",      "script": "bark.py",            "log": "bark.log"},
     {"label": "Ladridos (Patio)",       "script": "bark_patiopapas.py", "log": "bark_patiopapas.log"},
+    {"label": "Detector personas (Cam 1)", "script": "detect_cam1.py", "log": "detector_cam1.log"},
+    {"label": "Detector personas (Cam 2)", "script": "detect_cam2.py", "log": "detector_cam2.log"},
+    {"label": "Ladridos (Cam 1)", "script": "bark_cam1.py", "log": "bark_cam1.log"},
+    {"label": "Ladridos (Cam 2)", "script": "bark_cam2.py", "log": "bark_cam2.log"},
     {"label": "Bot de Telegram",        "script": "bot.py",         "log": "bot.log"},
     {"label": "Video en vivo (HLS)",    "script": "gateway.py",     "log": "gateway.log"},
     {"label": "Conversión grabaciones", "script": "transcoder.py",  "log": "transcoder.log"},
@@ -209,6 +214,9 @@ def watchdog(icon: pystray.Icon) -> None:
                 if not is_running(s["script"]):
                     launch(s["script"])
                     all_ok = False
+                    # Stagger launches so several GPU model loads (YOLO/PANNs) don't
+                    # spike VRAM at once and trip CUDA OOM — bring them up one by one.
+                    time.sleep(10)
             icon.icon = make_image(all_ok)
             icon.update_menu()
         except Exception:  # noqa: BLE001 — never let the supervisor die

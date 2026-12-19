@@ -34,9 +34,9 @@ load_dotenv(pathlib.Path(__file__).with_name(".env"))
 # Which camera this bark detector listens to. Default "garage" keeps the original
 # behaviour; bark_patiopapas.py sets BARK_CAMERA to run a second instance.
 CAMERA = os.getenv("BARK_CAMERA", "garage").strip().lower()
-_CAM_LABELS = {"garage": "Garage", "patiopapas": "Patio Papás"}
+_CAM_LABELS = {"garage": "Rasmus", "patiopapas": "Patio Papás", "cam1": "Patio Papás 2", "cam2": "Garage"}
 CAM_LABEL = _CAM_LABELS.get(CAMERA, CAMERA)
-_SINGLE_PORTS = {"garage": 47815, "patiopapas": 47817}
+_SINGLE_PORTS = {"garage": 47815, "patiopapas": 47817, "cam1": 47823, "cam2": 47824}
 SINGLE_PORT = _SINGLE_PORTS.get(CAMERA, 47815)
 
 # RTSP audio source: garage uses BARK_RTSP (its sub carries audio); other cameras use

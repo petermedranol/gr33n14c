@@ -11,6 +11,8 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
+from app.core.config import settings
+
 router = APIRouter(prefix="/api", tags=["camera"])
 
 # Temporary path where rpicam-jpeg saves the snapshot
@@ -46,6 +48,7 @@ async def capture_photo(width: int = 960, height: int = 540, quality: int = 65) 
     async with _camera_lock:  # ensures only one capture at a time
         proc = await asyncio.create_subprocess_exec(
             "rpicam-jpeg", "-n", "-t", "200",
+            "--rotation", str(settings.CAMERA_ROTATION),  # camera is mounted upside down
             "--width", str(width), "--height", str(height), "-q", str(quality),
             "-o", SNAP_PATH,
             stdout=asyncio.subprocess.DEVNULL,

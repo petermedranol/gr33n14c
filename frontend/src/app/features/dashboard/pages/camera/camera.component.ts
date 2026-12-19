@@ -75,7 +75,7 @@ interface LabelFace {
 
 // ─── Camera selector type ────────────────────────────────────────────────────
 
-type CameraId = 'muro' | 'greenhouse' | 'garage' | 'patiopapas' | '321' | 'eventos' | 'ladridos';
+type CameraId = 'muro' | 'greenhouse' | 'garage' | 'patiopapas' | 'pasillo' | 'cam1' | 'cam2' | '321' | 'eventos' | 'ladridos';
 
 // Tiles shown on the live wall ("Muro"). kind drives how each is rendered:
 //   hls  → live HLS tile (app-hls-tile)   jpeg → greenhouse JPEG refresh
@@ -89,10 +89,10 @@ interface WallTile {
 
 // IP cameras share the same UI (recordings + detection events + live).
 // PTZ and bark detection are Garage-only.
-const IP_CAMERAS: CameraId[] = ['garage', 'patiopapas', '321'];
+const IP_CAMERAS: CameraId[] = ['garage', 'patiopapas', 'pasillo', 'cam1', 'cam2', '321'];
 // Cameras with a working live feed. 321 (Nevería) is a cloud cam whose stream only
 // passes through (can't be decoded for live), so it's recordings-only.
-const LIVE_CAMERAS: CameraId[] = ['garage', 'patiopapas'];
+const LIVE_CAMERAS: CameraId[] = ['garage', 'patiopapas', 'pasillo', 'cam1', 'cam2'];
 
 interface CameraTab {
   id: CameraId;
@@ -120,20 +120,26 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   tabs: CameraTab[] = [
     { id: 'muro',       label: 'Muro',        icon: 'layout-dashboard' },
     { id: 'greenhouse', label: 'Pecera',      icon: 'leaf' },
-    { id: 'garage',     label: 'Garage',      icon: 'warehouse' },
+    { id: 'garage',     label: 'Rasmus',      icon: 'warehouse' },
     { id: 'patiopapas', label: 'Patio Papás', icon: 'house' },
+    { id: 'pasillo',    label: 'Pasillo',     icon: 'route' },
+    { id: 'cam1',       label: 'Patio Papás 2',       icon: 'camera' },
+    { id: 'cam2',       label: 'Garage',       icon: 'camera' },
     { id: '321',        label: 'Nevería',     icon: 'cloud' },
     { id: 'eventos',    label: 'Eventos',     icon: 'images' },
     { id: 'ladridos',   label: 'Ladridos',    icon: 'audio-lines' },
   ];
 
-  // The live wall tiles (Muro). Garage + Patio Papás are live HLS; Invernadero is
-  // the Pi's JPEG refresh; Nevería (321) is cloud recordings-only → "soon".
+  // The live wall tiles (Muro). Garage + Patio Papás + Pasillo + Cam 1/2 are live
+  // HLS; Invernadero (Pecera) is the Pi's JPEG refresh. Nevería (321) stays in the
+  // tabs for recordings but is not on the Muro.
   wallTiles: WallTile[] = [
-    { id: 'garage',     label: 'Garage',      icon: 'warehouse', kind: 'hls',  hasDetect: true,  hasRec: true },
+    { id: 'garage',     label: 'Rasmus',      icon: 'warehouse', kind: 'hls',  hasDetect: true,  hasRec: true },
     { id: 'patiopapas', label: 'Patio Papás', icon: 'house',     kind: 'hls',  hasDetect: true,  hasRec: true },
+    { id: 'pasillo',    label: 'Pasillo',     icon: 'route',     kind: 'hls',  hasDetect: true,  hasRec: true },
+    { id: 'cam1',       label: 'Patio Papás 2',       icon: 'camera',    kind: 'hls',  hasDetect: true,  hasRec: true },
+    { id: 'cam2',       label: 'Garage',       icon: 'camera',    kind: 'hls',  hasDetect: true,  hasRec: true },
     { id: 'greenhouse', label: 'Pecera',      icon: 'leaf',      kind: 'jpeg', hasDetect: false, hasRec: false },
-    { id: '321',        label: 'Nevería',     icon: 'cloud',     kind: 'soon', hasDetect: false, hasRec: true },
   ];
 
   activeCamera = signal<CameraId>('muro');

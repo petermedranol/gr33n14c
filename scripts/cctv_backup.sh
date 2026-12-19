@@ -58,13 +58,21 @@ for cam in $CAMERAS; do
   # WiFi during an outage (fixed by a reboot), not the ISP uplink. We upload with
   # several parallel transfers and no limit. Set R2_BWLIMIT in the env only if you
   # ever want to cap it ("0" = unlimited (default), "5M" = 5 MiB/s, etc.).
+  # --max-age: only CONSIDER files modified within this window. This is the key to
+  # keeping the run light: without it, rclone stat-scans every segment on the USB
+  # (~11k files on slow exFAT) each run just to find the handful that are new. Since
+  # the backup runs often (timer), 48h is a generous safety margin. To force a full
+  # catch-up after a long outage, run once with R2_MAX_AGE=9999h.
+  # (--checkers lowered to ease exFAT metadata pressure. --no-traverse was removed:
+  #  it made R2 return "NotImplemented" on copy.)
   rclone copy "$src" "$remote" \
     --min-age 3m \
+    --max-age "${R2_MAX_AGE:-48h}" \
     --exclude "web/**" \
     --exclude "*.part" \
     --exclude "*.build" \
     --transfers 4 \
-    --checkers 8 \
+    --checkers 4 \
     --retries 3 \
     --bwlimit "${R2_BWLIMIT:-0}" \
     --log-level INFO

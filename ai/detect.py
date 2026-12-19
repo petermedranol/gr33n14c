@@ -41,9 +41,9 @@ load_dotenv(pathlib.Path(__file__).with_name(".env"))
 # single-camera behaviour; the wrapper detect_patiopapas.py sets DETECT_CAMERA to
 # run a second instance for another camera.
 CAMERA = os.getenv("DETECT_CAMERA", "garage").strip().lower()
-_CAM_LABELS = {"garage": "Garage", "patiopapas": "Patio Papás"}
+_CAM_LABELS = {"garage": "Rasmus", "patiopapas": "Patio Papás", "pasillo": "Pasillo", "cam1": "Patio Papás 2", "cam2": "Garage"}
 CAM_LABEL = _CAM_LABELS.get(CAMERA, CAMERA)
-_SINGLE_PORTS = {"garage": 47811, "patiopapas": 47816}
+_SINGLE_PORTS = {"garage": 47811, "patiopapas": 47816, "pasillo": 47820, "cam1": 47821, "cam2": 47822}
 SINGLE_PORT = _SINGLE_PORTS.get(CAMERA, 47811)
 
 # RTSP: garage keeps RTSP_URL; other cameras use DETECT_RTSP_<CAM>.
@@ -51,7 +51,7 @@ RTSP_URL = (os.environ["RTSP_URL"] if CAMERA == "garage"
             else os.environ[f"DETECT_RTSP_{CAMERA.upper()}"])
 TG_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
-MODEL = os.getenv("MODEL", "yolo11n.pt")
+MODEL = os.getenv(f"MODEL_{CAMERA.upper()}") or os.getenv("MODEL", "yolo11n.pt")  # per-camera override
 CONF = float(os.getenv("CONF", "0.5"))
 COOLDOWN = int(os.getenv("COOLDOWN_SECONDS", "60"))
 FPS = os.getenv("FPS", "3")          # frames per second to analyse

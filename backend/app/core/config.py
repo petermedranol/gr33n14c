@@ -58,9 +58,24 @@ class Settings(BaseSettings):
     # directly. Recording uses the sub path (/h264/ch1/sub) set in cctv.env.
     PATIOPAPAS_RTSP_URL: str = ""
 
+    # RTSP URL of the Pasillo camera (XM/Xiongmai, local LAN, H.265). The backend
+    # only needs it to derive the sub-stream for the live/snapshot fallback and to
+    # mark the camera as "local" in the watchdog; recording (main) is set in cctv.env.
+    PASILLO_RTSP_URL: str = ""
+
+    # RTSP URLs of the two Dahua DH-P5I-PV cameras (cam1=.108, cam2=.235; 720p H.265).
+    # Temporary names (cam1/cam2) until their final zone is decided.
+    CAM1_RTSP_URL: str = ""
+    CAM2_RTSP_URL: str = ""
+
     # ONVIF service port of the Garage camera (XM/Xiongmai default 8899).
     # PTZ control (pan/tilt/zoom, presets, tour) talks ONVIF on this port.
     GARAGE_ONVIF_PORT: int = 8899
+
+    # Rotation (degrees) applied to the Pecera CSI camera capture (rpicam-jpeg).
+    # Only 0 or 180 are valid for rpicam --rotation; the camera is mounted upside
+    # down, so default 180. For a mirror, use CAMERA_HFLIP/CAMERA_VFLIP instead.
+    CAMERA_ROTATION: int = 180
 
     # Live HLS gateway on the PC (RTX 3060): it transcodes the 4K stream to 720p
     # HLS with NVENC and serves it on the LAN. The backend reverse-proxies it so
