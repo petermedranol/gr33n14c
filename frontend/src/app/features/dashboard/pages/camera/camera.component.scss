@@ -1288,6 +1288,8 @@
   &.arch { background: transparent; color: var(--g-muted); box-shadow: inset 0 0 0 1px var(--g-surface-2); }
   /* sin video: la grabación ya no existe (borrada/purgada) — más apagado que archivado. */
   &.none { background: transparent; color: color-mix(in srgb, var(--g-muted) 60%, transparent); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
+  /* alerta: evento de sonido de riesgo (vidrio roto) — rojo tenue. */
+  &.alert { background: color-mix(in srgb, #ef4444 16%, transparent); color: #f87171; }
 }
 
 /* Botón de acción "Ver en video" */

@@ -157,6 +157,9 @@ class BarkEvent(Base):
     camera: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     ts: Mapped[str] = mapped_column(String(32), nullable=False)
     start: Mapped[datetime] = mapped_column(DateTime(timezone=False), index=True, nullable=False)
+    # Event type: "bark" (dog) or "glass" (broken glass). Both share this table
+    # since they come from the same PANNs detector.
+    kind: Mapped[str] = mapped_column(String(16), default="bark", server_default="bark", nullable=False)
     # Bark confidence 0..1 from the PANNs model.
     score: Mapped[float] = mapped_column(Float, nullable=False)
     # 1 if a person was present (audio+video fusion), 0 for ambient.

@@ -55,6 +55,15 @@ BARK_ALERT_CONF = float(os.getenv("BARK_ALERT_CONF", "0.65"))
 BARK_ALERT_COOLDOWN = int(os.getenv("BARK_ALERT_COOLDOWN", "60"))
 BARK_CONFIRM = int(os.getenv("BARK_CONFIRM", "2"))        # consecutive windows before logging
 BARK_COOLDOWN = int(os.getenv("BARK_COOLDOWN", "10"))     # seconds between logged events
+# Broken-glass detection runs in parallel to barks (same model, same window). Glass
+# is a brief, loud event, so it confirms in a single window and alerts on its own
+# (no person fusion). Toggle off with GLASS_ENABLED=0.
+GLASS_ENABLED = os.getenv("GLASS_ENABLED", "1").strip() not in ("", "0")
+GLASS_LOG_CONF = float(os.getenv("GLASS_LOG_CONF", "0.20"))
+GLASS_ALERT_CONF = float(os.getenv("GLASS_ALERT_CONF", "0.50"))
+GLASS_CONFIRM = int(os.getenv("GLASS_CONFIRM", "1"))       # consecutive windows before logging
+GLASS_COOLDOWN = int(os.getenv("GLASS_COOLDOWN", "15"))    # seconds between logged events
+GLASS_ALERT_COOLDOWN = int(os.getenv("GLASS_ALERT_COOLDOWN", "60"))
 FUSION_WINDOW = int(os.getenv("FUSION_WINDOW_SECONDS", "20"))  # person "recent" window
 FREEZE_TIMEOUT = int(os.getenv("BARK_FREEZE_TIMEOUT_SECONDS", "45"))
 TG_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
@@ -81,8 +90,8 @@ def save_wav(path: pathlib.Path, pcm: bytes) -> None:
 
 
 def push_bark(ts: str, score: float, person: bool, wav_path: pathlib.Path,
-              jpg_path: pathlib.Path | None) -> None:
-    """Send a bark event (score + context + audio clip + snapshot) to the Pi."""
+              jpg_path: pathlib.Path | None, kind: str = "bark") -> None:
+    """Send a bark/glass event (score + context + audio clip + snapshot) to the Pi."""
     if not PI_BARK_URL or not PI_INGEST_TOKEN:
         return
     files: dict = {}
@@ -92,7 +101,8 @@ def push_bark(ts: str, score: float, person: bool, wav_path: pathlib.Path,
             files["image"] = open(jpg_path, "rb")
         requests.post(
             PI_BARK_URL,
-            data={"camera": CAMERA, "ts": ts, "score": f"{score:.3f}", "person": "1" if person else "0"},
+            data={"camera": CAMERA, "ts": ts, "score": f"{score:.3f}",
+                  "person": "1" if person else "0", "kind": kind},
             files=files,
             headers={"X-Ingest-Token": PI_INGEST_TOKEN},
             timeout=10,
@@ -108,8 +118,12 @@ def push_bark(ts: str, score: float, person: bool, wav_path: pathlib.Path,
 
 
 def send_telegram_bark(jpg_path: pathlib.Path | None, wav_path: pathlib.Path,
-                       caption: str) -> None:
-    """Send a Telegram bark alert (camera snapshot + 3s audio clip right below)."""
+                       caption: str, sound_label: str = "Ladrido") -> None:
+    """Send a Telegram audio alert (camera snapshot + 3s audio clip right below).
+
+    ``sound_label`` sets the audio title (e.g. "Ladrido" / "Vidrio"); the caption
+    is provided by the caller.
+    """
     if not TG_TOKEN or not TG_CHAT:
         return
     api = f"https://api.telegram.org/bot{TG_TOKEN}"
@@ -141,7 +155,7 @@ def send_telegram_bark(jpg_path: pathlib.Path | None, wav_path: pathlib.Path,
                     f"{api}/sendAudio",
                     data={
                         "chat_id": TG_CHAT,
-                        "title": f"Ladrido · {CAM_LABEL}",
+                        "title": f"{sound_label} · {CAM_LABEL}",
                         "disable_notification": "true",
                     },
                     files={"audio": (wav_path.name, fh, "audio/wav")},
@@ -154,10 +168,11 @@ def send_telegram_bark(jpg_path: pathlib.Path | None, wav_path: pathlib.Path,
 
 
 def _handle_bark_async(ts: str, score: float, person: bool, wav_path: pathlib.Path,
-                       jpg_path: pathlib.Path | None, notify: bool, caption: str) -> None:
-    push_bark(ts, score, person, wav_path, jpg_path)
+                       jpg_path: pathlib.Path | None, notify: bool, caption: str,
+                       kind: str = "bark", sound_label: str = "Ladrido") -> None:
+    push_bark(ts, score, person, wav_path, jpg_path, kind=kind)
     if notify:
-        send_telegram_bark(jpg_path, wav_path, caption)
+        send_telegram_bark(jpg_path, wav_path, caption, sound_label=sound_label)
 
 
 def _kill_proc_tree(proc: subprocess.Popen | None) -> None:
@@ -200,6 +215,10 @@ def _freeze_watchdog(ctx: dict) -> None:
 _DOG_NAMES = {"dog", "bark", "bow-wow", "growling", "howl", "yip", "whimper (dog)"}
 DOG_IDX = [i for i, lbl in enumerate(labels) if lbl.strip().lower() in _DOG_NAMES]
 
+# Broken-glass classes (AudioSet): Glass, Shatter, Smash/crash, Breaking.
+_GLASS_NAMES = {"shatter", "glass", "breaking", "smash, crash"}
+GLASS_IDX = [i for i, lbl in enumerate(labels) if lbl.strip().lower() in _GLASS_NAMES]
+
 
 def open_audio() -> subprocess.Popen:
     """ffmpeg piping the camera audio as raw 16-bit mono 32 kHz PCM."""
@@ -221,15 +240,22 @@ def main() -> None:
     log_name = "bark.log" if CAMERA == "garage" else f"bark_{CAMERA}.log"
     singleton.redirect_log(pathlib.Path(__file__).with_name(log_name))
     print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] --- detector de ladridos '{CAMERA}' arrancando ---")
-    print(f"Cargando PANNs (CNN14) en GPU… clases caninas: {len(DOG_IDX)}")
+    print(f"Cargando PANNs (CNN14) en GPU… clases caninas: {len(DOG_IDX)}, "
+          f"clases vidrio: {len(GLASS_IDX)} (vidrio {'ON' if GLASS_ENABLED else 'OFF'})")
     at = AudioTagging(checkpoint_path=None, device="cuda")
     print(f"Escuchando audio @ {SR} Hz. Log>= {BARK_LOG_CONF}, alerta>= {BARK_ALERT_CONF}, "
           f"confirm={BARK_CONFIRM}, cooldown={BARK_COOLDOWN}s/{BARK_ALERT_COOLDOWN}s.")
+    if GLASS_ENABLED:
+        print(f"Vidrio: log>= {GLASS_LOG_CONF}, alerta>= {GLASS_ALERT_CONF}, "
+              f"confirm={GLASS_CONFIRM}, cooldown={GLASS_COOLDOWN}s/{GLASS_ALERT_COOLDOWN}s.")
 
     preview = EVENT_DIR / ("latest.jpg" if CAMERA == "garage" else f"latest_{CAMERA}.jpg")
     last_log = 0.0
     last_tg_alert = 0.0
     streak = 0
+    glass_streak = 0
+    glass_last_log = 0.0
+    glass_last_tg = 0.0
     windows = 0
     last_beat = time.time()
     ctx: dict = {"proc": None, "last_chunk": time.time()}
@@ -258,11 +284,53 @@ def main() -> None:
 
                 out, _ = at.inference(samples[None, :])
                 score = float(max(out[0][i] for i in DOG_IDX)) if DOG_IDX else 0.0
+                glass_score = (float(max(out[0][i] for i in GLASS_IDX))
+                               if (GLASS_ENABLED and GLASS_IDX) else 0.0)
 
                 if time.time() - last_beat >= 60:
                     print(f"[{datetime.datetime.now():%H:%M:%S}] vivo — {windows} ventanas, "
                           f"último bark-score {score:.2f}", flush=True)
                     last_beat = time.time()
+
+                # --- Broken-glass branch (parallel to barks; no person fusion). ---
+                # Fail-safe: a crash here must never kill the audio loop.
+                if glass_score >= GLASS_LOG_CONF:
+                    try:
+                        glass_streak += 1
+                        g_now = time.time()
+                        if (glass_streak >= GLASS_CONFIRM
+                                and g_now - glass_last_log >= GLASS_COOLDOWN):
+                            glass_last_log = g_now
+                            g_ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                            g_wav = BARK_DIR / f"bark_{CAMERA}_{g_ts}.wav"
+                            save_wav(g_wav, b"".join(ring))
+                            g_jpg = None
+                            if preview.exists() and time.time() - preview.stat().st_mtime < 12:
+                                g_jpg = BARK_DIR / f"bark_{CAMERA}_{g_ts}.jpg"
+                                shutil.copyfile(preview, g_jpg)
+                            print(f"vidrio {CAMERA} {g_ts} — score {glass_score:.2f}", flush=True)
+
+                            g_notify = False
+                            g_caption = ""
+                            if (glass_score >= GLASS_ALERT_CONF
+                                    and g_now - glass_last_tg >= GLASS_ALERT_COOLDOWN
+                                    and st.should_alert_bark()):
+                                glass_last_tg = g_now
+                                g_notify = True
+                                g_caption = (f"🚨🔊 Posible vidrio roto en {CAM_LABEL}\n"
+                                             f"{g_ts} · confianza {glass_score:.0%}")
+                                print(f"ALERTA TG vidrio {CAMERA} {g_ts} — score {glass_score:.2f}", flush=True)
+
+                            threading.Thread(
+                                target=_handle_bark_async,
+                                args=(g_ts, glass_score, False, g_wav, g_jpg,
+                                      g_notify, g_caption, "glass", "Vidrio"),
+                                daemon=True,
+                            ).start()
+                    except Exception as exc:  # noqa: BLE001 — glass must not break the loop
+                        print(f"glass branch error: {exc!r}", flush=True)
+                else:
+                    glass_streak = 0
 
                 if score < BARK_LOG_CONF:
                     streak = 0

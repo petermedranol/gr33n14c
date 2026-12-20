@@ -60,6 +60,7 @@ interface BarkEvent {
   start: string;       // ISO datetime
   web_ready?: boolean; // the segment holding it has a browser-playable copy
   has_clip?: boolean;  // a recording still covers this moment (false = clip gone)
+  kind?: string;       // sound type: 'bark' (dog) or 'glass' (broken glass)
 }
 
 // A single detected face inside a detection event, as shown/edited in the label dialog.
@@ -127,7 +128,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
     { id: 'cam2',       label: 'Garage',       icon: 'camera' },
     { id: '321',        label: 'Nevería',     icon: 'cloud' },
     { id: 'eventos',    label: 'Eventos',     icon: 'images' },
-    { id: 'ladridos',   label: 'Ladridos',    icon: 'audio-lines' },
+    { id: 'ladridos',   label: 'Sonidos',    icon: 'audio-lines' },
   ];
 
   // The live wall tiles (Muro). Garage + Patio Papás + Pasillo + Cam 1/2 are live

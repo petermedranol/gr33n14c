@@ -1160,6 +1160,7 @@ async def ingest_bark(
     score: float = Form(...),
     person: int = Form(0),
     camera: str = Form("garage"),
+    kind: str = Form("bark"),
     audio: UploadFile = File(...),
     image: UploadFile | None = File(None),
     x_ingest_token: str = Header(default=""),
@@ -1170,6 +1171,7 @@ async def ingest_bark(
     if not _BARK_TS_RE.match(ts):
         raise HTTPException(status_code=400, detail="ts inválido.")
     cam = re.sub(r"[^a-z0-9]", "", camera.lower()) or "garage"
+    kind = re.sub(r"[^a-z]", "", kind.lower())[:16] or "bark"
     d = _bark_dir()
     wav_name = f"bark_{cam}_{ts}.wav"
     with open(os.path.join(d, wav_name), "wb") as fh:
@@ -1184,7 +1186,7 @@ async def ingest_bark(
             os.path.join(_bark_thumbs_dir(), img_name),
         )
     db.add(BarkEvent(
-        camera=cam, ts=ts, start=_parse_seg_ts(ts),
+        camera=cam, ts=ts, start=_parse_seg_ts(ts), kind=kind,
         score=round(float(score), 3), person=int(person),
         file=wav_name, img=img_name, has_thumb=has_thumb,
     ))
@@ -1208,6 +1210,7 @@ async def list_bark_events(
         out.append({
             "camera": b.camera,
             "ts": b.ts,
+            "kind": b.kind,
             "score": b.score,
             "person": b.person,
             "file": b.file,
