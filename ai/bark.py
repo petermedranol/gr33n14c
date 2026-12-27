@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 from panns_inference import AudioTagging
 from panns_inference.config import labels
 
+import bark_rules
 import singleton
 import state as st
 
@@ -52,7 +53,16 @@ BARK_DIR = EVENT_DIR / "bark"
 # shows real scores to tune with). Telegram alerts use the stricter BARK_ALERT_CONF.
 BARK_LOG_CONF = float(os.getenv("BARK_LOG_CONF", "0.15"))
 BARK_ALERT_CONF = float(os.getenv("BARK_ALERT_CONF", "0.65"))
-BARK_ALERT_COOLDOWN = int(os.getenv("BARK_ALERT_COOLDOWN", "60"))
+# Telegram only for sustained episodes: this many seconds of barking (silences up to
+# BARK_EPISODE_GAP allowed) whose average score reaches the alert threshold. The
+# cooldown is shared by all cameras, since several microphones hear the same dog.
+BARK_SUSTAIN_SECONDS = int(os.getenv("BARK_SUSTAIN_SECONDS", "30"))
+BARK_EPISODE_GAP = int(os.getenv("BARK_EPISODE_GAP", "20"))
+BARK_SHARED_COOLDOWN = int(os.getenv("BARK_SHARED_COOLDOWN", "1800"))
+# Loudness at the microphone: separates Rasmus (next to the garage camera) from distant
+# dogs. Only the cameras listed here notify; the rest keep logging to the webapp.
+BARK_MIN_PEAK_DB = float(os.getenv("BARK_MIN_PEAK_DB", "-10"))
+BARK_ALERT_CAMERAS = set(os.getenv("BARK_ALERT_CAMERAS", "garage").replace(",", " ").split())
 BARK_CONFIRM = int(os.getenv("BARK_CONFIRM", "2"))        # consecutive windows before logging
 BARK_COOLDOWN = int(os.getenv("BARK_COOLDOWN", "10"))     # seconds between logged events
 # Broken-glass detection runs in parallel to barks (same model, same window). Glass
@@ -244,14 +254,17 @@ def main() -> None:
           f"clases vidrio: {len(GLASS_IDX)} (vidrio {'ON' if GLASS_ENABLED else 'OFF'})")
     at = AudioTagging(checkpoint_path=None, device="cuda")
     print(f"Escuchando audio @ {SR} Hz. Log>= {BARK_LOG_CONF}, alerta>= {BARK_ALERT_CONF}, "
-          f"confirm={BARK_CONFIRM}, cooldown={BARK_COOLDOWN}s/{BARK_ALERT_COOLDOWN}s.")
+          f"confirm={BARK_CONFIRM}, cooldown={BARK_COOLDOWN}s/{BARK_SHARED_COOLDOWN}s, "
+          f"sostenido>={BARK_SUSTAIN_SECONDS}s, pico>={BARK_MIN_PEAK_DB:.0f}dB, "
+          f"Telegram {'ON' if CAMERA in BARK_ALERT_CAMERAS else 'OFF'}.")
     if GLASS_ENABLED:
         print(f"Vidrio: log>= {GLASS_LOG_CONF}, alerta>= {GLASS_ALERT_CONF}, "
               f"confirm={GLASS_CONFIRM}, cooldown={GLASS_COOLDOWN}s/{GLASS_ALERT_COOLDOWN}s.")
 
     preview = EVENT_DIR / ("latest.jpg" if CAMERA == "garage" else f"latest_{CAMERA}.jpg")
     last_log = 0.0
-    last_tg_alert = 0.0
+    episode = bark_rules.BarkEpisode(BARK_SUSTAIN_SECONDS, BARK_EPISODE_GAP)
+    alert_stamp = BARK_DIR / ".last_bark_alert"
     streak = 0
     glass_streak = 0
     glass_last_log = 0.0
@@ -363,14 +376,20 @@ def main() -> None:
                 alert_thr = float(thr) if thr is not None else BARK_ALERT_CONF
                 notify = False
                 caption = ""
-                if score >= alert_thr and (now - last_tg_alert) >= BARK_ALERT_COOLDOWN:
+                episode.add(now, score, bark_rules.peak_db(b"".join(ring)))
+                if (CAMERA in BARK_ALERT_CAMERAS
+                        and episode.should_alert(alert_thr, BARK_MIN_PEAK_DB)
+                        and bark_rules.cooldown_ok(alert_stamp, now, BARK_SHARED_COOLDOWN)):
+                    episode.alerted = True
                     if st.should_alert_bark():
-                        last_tg_alert = now
+                        bark_rules.mark_alert(alert_stamp, now)
                         notify = True
-                        head = (f"🐕👤 Ladrido + persona en {CAM_LABEL}"
-                                if person_present else f"🐕 Ladrido detectado en {CAM_LABEL}")
-                        caption = f"{head}\n{ts} · confianza {score:.0%}"
-                        print(f"ALERTA TG ladrido {CAMERA} {ts} — score {score:.2f} (umbral {alert_thr:.2f})", flush=True)
+                        head = (f"🐕👤 Ladrido sostenido + persona en {CAM_LABEL}"
+                                if person_present else f"🐕 Ladrido sostenido en {CAM_LABEL}")
+                        caption = (f"{head}\n{ts} · {episode.duration:.0f} s ladrando · "
+                                   f"volumen {episode.mean_peak:.0f} dB")
+                        print(f"ALERTA TG ladrido {CAMERA} {ts} — score {episode.mean_score:.2f} "
+                              f"· {episode.duration:.0f}s · {episode.mean_peak:.0f}dB (umbral {alert_thr:.2f})", flush=True)
                     else:
                         print(f"ladrido {CAMERA} {ts} >= {alert_thr:.2f} (alertas silenciadas/fuera de horario)", flush=True)
 
