@@ -291,6 +291,23 @@ def _freeze_watchdog(ctx: dict) -> None:
             _kill_proc_tree(proc)
 
 
+# Consecutive frames that arrived fine but failed to be analysed before giving up.
+MAX_ANALYSIS_FAILURES = 5
+
+
+def _must_restart(exc: Exception, failures: int) -> bool:
+    """True if only a new process can recover.
+
+    After a CUDA fault (e.g. illegal memory access) the GPU context of this process is
+    dead: every later inference fails, so reconnecting the stream loops forever while the
+    log keeps moving and the watchdogs see it as healthy. Out-of-memory is recoverable.
+    """
+    msg = str(exc).lower()
+    if "out of memory" in msg:
+        return failures >= MAX_ANALYSIS_FAILURES
+    return "cuda error" in msg or failures >= MAX_ANALYSIS_FAILURES
+
+
 def main() -> None:
     os.chdir(pathlib.Path(__file__).resolve().parent)  # cwd = ai/ (any launcher)
     guard = singleton.single_instance(SINGLE_PORT)  # noqa: F841  (kept alive)
@@ -309,6 +326,8 @@ def main() -> None:
     last_animal_log = 0.0
     frames = 0
     streak = 0
+    failures = 0        # consecutive frames received but not analysed
+    analysing = False   # True between receiving a frame and finishing its inference
     last_beat = time.time()
     preview_path = EVENT_DIR / ("latest.jpg" if CAMERA == "garage" else f"latest_{CAMERA}.jpg")
     # Shared with the freeze watchdog: the current ffmpeg proc + last frame time.
@@ -325,6 +344,7 @@ def main() -> None:
                     raise RuntimeError("stream terminado/cortado")
                 frame = np.frombuffer(raw, np.uint8).reshape((HEIGHT, WIDTH, 3))
                 frames += 1
+                analysing = True
                 ctx["last_frame"] = time.time()  # feed the freeze watchdog
 
                 # Save a recent frame so the bot's /foto is instant and does not
@@ -344,6 +364,8 @@ def main() -> None:
                 _detect_classes = [PERSON_CLASS] + sorted(ANIMAL_CLASSES)
                 result = model.predict(frame, classes=_detect_classes, conf=CONF,
                                        imgsz=IMGSZ, device=0, verbose=False)[0]
+                analysing = False
+                failures = 0
                 if len(result.boxes) == 0:
                     streak = 0
                     continue
@@ -483,6 +505,12 @@ def main() -> None:
             print(f"Error de stream, reconectando en 5s: {exc}", flush=True)
             ctx["proc"] = None
             _kill_proc_tree(proc)
+            failures = failures + 1 if analysing else 0
+            analysing = False
+            if _must_restart(exc, failures):
+                print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] GPU/análisis irrecuperable "
+                      f"→ cerrando para que la bandeja lo relance", flush=True)
+                os._exit(1)  # skip CUDA teardown, which can hang on a dead context
             if "out of memory" in str(exc).lower():
                 torch.cuda.empty_cache()
             time.sleep(5)
