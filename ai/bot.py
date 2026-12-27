@@ -4,13 +4,14 @@ Long-polls Telegram for commands and answers them. Shares state with the detecto
 through ai/state.json (arm/disarm, alert schedule, last event).
 
 Commands:
-  /foto               live snapshot now
+  /foto               live snapshot of every camera
   /ultimo             last detection photo
   /estado             current state
   /armar /desarmar    enable / silence alerts
   /horario HH:MM HH:MM  set the window during which alerts fire
 """
 
+import json
 import os
 import pathlib
 import subprocess
@@ -32,7 +33,7 @@ DEFAULT_BARK_ALERT_CONF = float(os.getenv("BARK_ALERT_CONF", "0.65"))
 
 HELP = (
     "Comandos de Greeniac 🌱\n"
-    "/foto — imagen en vivo del Garage\n"
+    "/foto — imagen en vivo de todas las cámaras\n"
     "/ultimo — última persona detectada\n"
     "/estado — estado actual\n"
     "/armar — activar alertas\n"
@@ -56,6 +57,93 @@ def send_photo(path: str, caption: str = "") -> None:
                           files={"photo": fh}, timeout=60)
     except Exception as exc:
         print("sendPhoto error:", exc, flush=True)
+
+
+# Preview file each person detector refreshes every ~2 s, with its visible name.
+CAMERAS = [
+    ("Rasmus", "latest.jpg"),
+    ("Garage", "latest_cam2.jpg"),
+    ("Pasillo", "latest_pasillo.jpg"),
+    ("Patio Papás", "latest_patiopapas.jpg"),
+    ("Patio Papás 2", "latest_cam1.jpg"),
+]
+# The Raspberry's own CSI camera is captured on demand by the backend.
+_PI_EVENTS_URL = os.getenv("PI_EVENTS_URL", "")
+PI_PHOTO_URL = os.getenv("PI_PHOTO_URL") or (
+    _PI_EVENTS_URL.split("/api/")[0] + "/api/camera/photo" if "/api/" in _PI_EVENTS_URL else "")
+PREVIEW_MAX_AGE = 15  # seconds; older means the camera or its detector is down
+
+
+def read_preview(path: pathlib.Path) -> bytes | None:
+    """Return a fresh, complete JPEG (the detector may be rewriting it right now)."""
+    for _ in range(4):
+        try:
+            if time.time() - path.stat().st_mtime <= PREVIEW_MAX_AGE:
+                data = path.read_bytes()
+                if data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"):
+                    return data
+        except OSError:
+            pass
+        time.sleep(0.3)
+    return None
+
+
+def pi_photo() -> bytes | None:
+    """Ask the Raspberry for a picture from its own camera (Pecera)."""
+    try:
+        resp = requests.get(PI_PHOTO_URL, timeout=20)
+        if resp.ok and resp.content.startswith(b"\xff\xd8"):
+            return resp.content
+        print("pi_photo error:", resp.status_code, flush=True)
+    except requests.RequestException as exc:
+        print("pi_photo error:", type(exc).__name__, flush=True)
+    return None
+
+
+def send_all_cameras() -> None:
+    """Send one album with every live camera and name the ones without a picture."""
+    shots: list[tuple[str, bytes]] = []
+    missing: list[str] = []
+    for label, name in CAMERAS:
+        data = read_preview(EVENT_DIR / name)
+        if data is None and name == "latest.jpg":
+            path = snapshot()  # Rasmus can also be opened directly
+            data = path.read_bytes() if path else None
+        if data:
+            shots.append((label, data))
+        else:
+            missing.append(label)
+    if PI_PHOTO_URL:
+        data = pi_photo()
+        if data:
+            shots.append(("Pecera", data))
+        else:
+            missing.append("Pecera")
+
+    sent = False
+    if len(shots) >= 2:  # Telegram albums need 2-10 items
+        media = [{"type": "photo", "media": f"attach://p{i}", "caption": f"{label} · en vivo"}
+                 for i, (label, _) in enumerate(shots)]
+        files = {f"p{i}": (f"p{i}.jpg", data, "image/jpeg") for i, (_, data) in enumerate(shots)}
+        try:
+            resp = requests.post(f"{API}/sendMediaGroup",
+                                 data={"chat_id": CHAT, "media": json.dumps(media)},
+                                 files=files, timeout=60)
+            sent = resp.ok
+            if not sent:
+                print("sendMediaGroup error:", resp.status_code, resp.text[:200], flush=True)
+        except requests.RequestException as exc:
+            print("sendMediaGroup error:", type(exc).__name__, flush=True)
+    if not sent:
+        for label, data in shots:
+            try:
+                requests.post(f"{API}/sendPhoto",
+                              data={"chat_id": CHAT, "caption": f"{label} · en vivo"},
+                              files={"photo": ("foto.jpg", data, "image/jpeg")}, timeout=60)
+            except requests.RequestException as exc:
+                print("sendPhoto error:", type(exc).__name__, flush=True)
+    if missing:
+        send_message("⚠️ Sin imagen en vivo: " + ", ".join(missing))
 
 
 def snapshot() -> pathlib.Path | None:
@@ -95,12 +183,8 @@ def handle(text: str) -> None:
     if cmd in ("start", "ayuda", "help"):
         send_message(HELP)
     elif cmd == "foto":
-        send_message("📸 Tomando foto…")
-        path = snapshot()
-        if path:
-            send_photo(str(path), "Garage · en vivo")
-        else:
-            send_message("No pude capturar la imagen (¿cámara ocupada?).")
+        send_message("📸 Tomando fotos…")
+        send_all_cameras()
     elif cmd == "ultimo":
         s = st.load()
         last = s.get("last_event")
