@@ -180,7 +180,7 @@ Los servicios leen su configuración desde `ai/.env` (plantilla en `ai/.env.exam
 | --- | --- |
 | `PI_HEARTBEAT_URL` | Endpoint HTTP del latido en la Pi; si se deja vacío, se deriva de `PI_EVENTS_URL` cambiando `/events/ingest` por `/pc/heartbeat` (`ai/heartbeat.py`). |
 | `HEARTBEAT_INTERVAL` | Intervalo en segundos entre envíos de latido (defecto `60`, `ai/heartbeat.py`). |
-| `HEARTBEAT_LOGS` | Archivos de log (relativos a `ai/`, separados por espacio o coma) cuyo `mtime` se reporta a la Pi (defecto `detector.log detector_patiopapas.log`, `ai/heartbeat.py`). |
+| `HEARTBEAT_LOGS` | Archivos de log (relativos a `ai/`, separados por espacio o coma) que se vigilan; a la Pi se reporta la mayor antigüedad entre el log y la última imagen de la cámara (defecto: los cinco detectores, `ai/heartbeat.py`). |
 
 ### Credenciales XMeye (`ai/xmeye/_credentials.py`, plantilla `ai/xmeye/_credentials.example.py`)
 

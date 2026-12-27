@@ -9,7 +9,11 @@ file (seconds since last write). The Pi's pc_watchdog then alerts via Telegram i
 
 Using log mtime rather than process existence is intentional: a hung ffmpeg pipe
 keeps the Python detector process alive but no frames are analysed, so the log
-stops getting new lines. Only an updating log means real work is happening.
+stops getting new lines.
+
+A camera that is off the network is the opposite case: the detector keeps logging
+reconnection errors, so its log looks fresh. The age of its preview image (rewritten
+every ~2 s while frames arrive) covers that; the worse of the two ages is reported.
 
 Config is read from ai/.env. Run:  python heartbeat.py
 """
@@ -45,7 +49,11 @@ PI_HEARTBEAT_URL: str = _hb_url
 PI_INGEST_TOKEN: str = os.getenv("PI_INGEST_TOKEN", "")
 HEARTBEAT_INTERVAL: int = int(os.getenv("HEARTBEAT_INTERVAL", "60"))
 # Space/comma-separated log file names (relative to the ai/ folder) to report.
-HEARTBEAT_LOGS: str = os.getenv("HEARTBEAT_LOGS", "detector.log detector_patiopapas.log")
+HEARTBEAT_LOGS: str = os.getenv(
+    "HEARTBEAT_LOGS",
+    "detector.log detector_patiopapas.log detector_pasillo.log detector_cam1.log detector_cam2.log",
+)
+EVENT_DIR = HERE / (os.getenv("EVENT_DIR") or "events")
 
 # ── Log-name → detector key mapping ──────────────────────────────────────────
 
@@ -65,6 +73,15 @@ def _log_to_key(log_name: str) -> str:
     return stem
 
 
+def _preview_age(key: str, now: float) -> float:
+    """Seconds since the detector last received a frame (0 if it never saved one)."""
+    name = "latest.jpg" if key == "garage" else f"latest_{key}.jpg"
+    try:
+        return now - (EVENT_DIR / name).stat().st_mtime
+    except OSError:
+        return 0.0  # unknown → judge by the log alone
+
+
 def _build_detector_ages(log_names: list[str]) -> dict[str, float]:
     """Return {detector_key: age_seconds} for every log in the list.
 
@@ -78,7 +95,7 @@ def _build_detector_ages(log_names: list[str]) -> dict[str, float]:
         log_path = HERE / name
         try:
             mtime = log_path.stat().st_mtime
-            age = now - mtime
+            age = max(now - mtime, _preview_age(key, now))
         except OSError:
             age = 99999.0  # log missing → treat as very stale
         result[key] = round(age, 1)
