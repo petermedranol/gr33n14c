@@ -1613,6 +1613,27 @@ def _pc_alert_decision(
 _PC_LABEL_FALLBACK = {"garage": "Garage", "patiopapas": "Patio Papás"}
 
 
+# Healthy checks in a row before a detector counts as recovered: a camera with a weak
+# signal comes and goes, and each flap would otherwise send a red and a green message.
+_DET_STABLE_CHECKS = 10
+
+
+def _send_house_telegram(text: str) -> None:
+    """Alert about the house PC/detectors through its own bot (the camera bot is shared
+    with the owners of another place)."""
+    token, chats = settings.HOUSE_TELEGRAM_TOKEN, settings.HOUSE_TELEGRAM_CHAT_ID
+    if not token or not chats:
+        _send_telegram(text)
+        return
+    for chat in (c for c in re.split(r"[,\s]+", chats) if c):
+        data = urlencode({"chat_id": chat, "text": text}).encode()
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=data)
+        try:
+            urllib.request.urlopen(req, timeout=15).close()
+        except Exception:  # noqa: BLE001 — an alert failure must not kill the watchdog
+            pass
+
+
 async def pc_watchdog() -> None:
     """Background loop: alert when the PC heartbeat goes stale or a detector freezes.
 
@@ -1621,7 +1642,8 @@ async def pc_watchdog() -> None:
     age grows past the threshold that specific detector is frozen while the PC is up.
 
     Debounced (PCWATCH_DEBOUNCE consecutive reads) and given a startup grace period."""
-    if not settings.TELEGRAM_TOKEN or not settings.TELEGRAM_CHAT_ID:
+    if not ((settings.HOUSE_TELEGRAM_TOKEN and settings.HOUSE_TELEGRAM_CHAT_ID)
+            or (settings.TELEGRAM_TOKEN and settings.TELEGRAM_CHAT_ID)):
         return  # alerts not configured → don't run the loop at all
 
     await asyncio.sleep(60)  # let the backend settle before the first check
@@ -1662,26 +1684,24 @@ async def pc_watchdog() -> None:
                 if not pc_state["down"] and pc_state["down_n"] >= debounce:
                     pc_state["down"], pc_state["last_alert"] = True, now
                     await asyncio.to_thread(
-                        _send_telegram,
+                        _send_house_telegram,
                         f"🔴 PC principal caída — sin detección de personas "
                         f"(~{_human_age(pc_age)} sin latido).\n"
-                        f"Revisa que la PC esté encendida y con red.\n"
-                        f"— 321Bot",
+                        f"Revisa que la PC esté encendida y con red.",
                     )
                 elif pc_state["down"] and remind and (now - pc_state["last_alert"]) >= remind:
                     pc_state["last_alert"] = now
                     await asyncio.to_thread(
-                        _send_telegram,
-                        f"🔴 La PC principal SIGUE caída (~{_human_age(pc_age)} sin latido).\n"
-                        f"— 321Bot",
+                        _send_house_telegram,
+                        f"🔴 La PC principal SIGUE caída (~{_human_age(pc_age)} sin latido).",
                     )
             else:
                 pc_state["up_n"], pc_state["down_n"] = pc_state["up_n"] + 1, 0
                 if pc_state["down"] and pc_state["up_n"] >= debounce:
                     pc_state["down"] = False
                     await asyncio.to_thread(
-                        _send_telegram,
-                        "🟢 PC principal de vuelta — detección operando otra vez.\n— 321Bot",
+                        _send_house_telegram,
+                        "🟢 PC principal de vuelta — detección operando otra vez.",
                     )
                     # Reset per-detector down state without sending 🟢 per detector:
                     # after a full PC outage the detectors were trivially "down" too;
@@ -1707,24 +1727,24 @@ async def pc_watchdog() -> None:
                         if not ds["down"] and ds["down_n"] >= debounce:
                             ds["down"], ds["last_alert"] = True, now
                             await asyncio.to_thread(
-                                _send_telegram,
+                                _send_house_telegram,
                                 f"🔴 Detector «{label}» congelado/caído "
-                                f"(~{_human_age(det_age)} sin analizar).\n— 321Bot",
+                                f"(~{_human_age(det_age)} sin analizar).",
                             )
                         elif ds["down"] and remind and (now - ds["last_alert"]) >= remind:
                             ds["last_alert"] = now
                             await asyncio.to_thread(
-                                _send_telegram,
+                                _send_house_telegram,
                                 f"🔴 Detector «{label}» SIGUE congelado/caído "
-                                f"(~{_human_age(det_age)} sin analizar).\n— 321Bot",
+                                f"(~{_human_age(det_age)} sin analizar).",
                             )
                     else:
                         ds["up_n"], ds["down_n"] = ds["up_n"] + 1, 0
-                        if ds["down"] and ds["up_n"] >= debounce:
+                        if ds["down"] and ds["up_n"] >= max(debounce, _DET_STABLE_CHECKS):
                             ds["down"] = False
                             await asyncio.to_thread(
-                                _send_telegram,
-                                f"🟢 Detector «{label}» analizando otra vez.\n— 321Bot",
+                                _send_house_telegram,
+                                f"🟢 Detector «{label}» analizando otra vez.",
                             )
 
         except asyncio.CancelledError:

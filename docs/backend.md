@@ -54,6 +54,7 @@ El backend carga las variables de entorno desde el archivo `.env` mediante `pyda
 | `CAMWATCH_DEBOUNCE` | `2` | Lecturas consecutivas requeridas antes de cambiar el estado (caída/recuperada) en el watchdog de cámaras. | `backend/app/core/config.py`, `backend/app/routers/cctv.py` |
 | `CAMWATCH_REMIND_SECONDS` | `21600` | Segundos entre recordatorios mientras una cámara siga sin señal (`0` envía una sola alerta). | `backend/app/core/config.py`, `backend/app/routers/cctv.py` |
 | `CAMWATCH_STATE_FILE` | `""` | Ruta del archivo JSON de estado del watchdog/bot (estado armado por chat y offset de Telegram); vacío usa `<directorio de trabajo>/camwatch_state.json`. | `backend/app/core/config.py`, `backend/app/routers/cctv.py` |
+| `HOUSE_TELEGRAM_TOKEN`, `HOUSE_TELEGRAM_CHAT_ID` | `""` | Bot y chat para los avisos de la PC y los detectores de la casa; vacíos usan el bot de las cámaras. | `backend/app/core/config.py`, `backend/app/routers/cctv.py` |
 | `PCWATCH_STALE_SECONDS` | `600` | Segundos sin recibir latido de la PC antes de alertar que está caída. | `backend/app/core/config.py`, `backend/.env.example`, `backend/app/routers/cctv.py` |
 | `PCWATCH_INTERVAL` | `60` | Intervalo en segundos entre revisiones del watchdog de la PC. | `backend/app/core/config.py`, `backend/.env.example`, `backend/app/routers/cctv.py` |
 | `PCWATCH_DEBOUNCE` | `2` | Lecturas consecutivas necesarias para cambiar el estado de la PC o de cada detector. | `backend/app/core/config.py`, `backend/.env.example`, `backend/app/routers/cctv.py` |

@@ -128,6 +128,9 @@ class Settings(BaseSettings):
     PCWATCH_REMIND_SECONDS: int = 21600     # re-remind while still down (0 = once); 6 h
     # Space/comma separated detector keys whose log freshness is monitored.
     # Empty = no per-detector alerting (only PC-level heartbeat is checked).
+    # Bot/chat for the house alerts (PC and detectors). Empty = same bot as the cameras.
+    HOUSE_TELEGRAM_TOKEN: str = ""
+    HOUSE_TELEGRAM_CHAT_ID: str = ""
     PCWATCH_DETECTORS: str = "garage patiopapas"   # detectors whose freshness is alerted on (empty = none)
     # Alert when a detector's log has not been written for this long (frozen process).
     PCWATCH_DETECTOR_STALE_SECONDS: int = 180      # a detector not analysing for this long → alert
