@@ -44,6 +44,7 @@ SERVICES = [
     {"label": "Video en vivo (HLS)",    "script": "gateway.py",     "log": "gateway.log"},
     {"label": "Conversión grabaciones", "script": "transcoder.py",  "log": "transcoder.log"},
     {"label": "Cloud 321 (nevería)",    "script": "xmeye_321.py",   "log": "xmeye_321.log"},
+    {"label": "Voz (Pasillo)",          "script": "voice.py",       "log": "voice_pasillo.log"},
     {"label": "Latido a la Pi (watchdog)", "script": "heartbeat.py", "log": "heartbeat.log"},
 ]
 

@@ -31,6 +31,7 @@ Según `SERVICES` en `ai/tray.py` y los candados definidos en cada script:
 | Video en vivo (HLS) | `ai/gateway.py` | `gateway.log` | `47813` | Decodifica RTSP en CPU, re-codifica a H.264 con NVENC (`h264_nvenc`), genera segmentos HLS de 1 s en `ai/live/<cam>/` y los sirve por HTTP en `GATEWAY_PORT` (`8090` por defecto) con token opcional `X-Gateway-Token` (`ai/gateway.py`). |
 | Conversión grabaciones | `ai/transcoder.py` | `transcoder.log` | `47814` | Sube grabaciones locales cerradas de `ai/rec/321/` a la Pi, descarga grabaciones H.265 cerradas desde la Pi vía `scp`, las convierte en paralelo a H.264 web (`h264_nvenc` + AAC 48k) en `ai/work/`, las sube a `<PI_CCTV_ROOT>/<cam>/web/` y limpia copias web huérfanas (`ai/transcoder.py`). |
 | Cloud 321 (nevería) | `ai/xmeye_321.py` | `xmeye_321.log` | `47818` | Lanza `ai/xmeye/xmeye_cloud_to_rtsp.py` en modo `--protocol record` para la cámara `321`, conectándose vía `NetSdk.dll` y grabando segmentos MP4 de 10 min (`-c copy`) en `ai/rec/321/` para que `ai/transcoder.py` los suba a la Pi (`ai/xmeye_321.py`, `ai/xmeye/xmeye_cloud_to_rtsp.py`). |
+| Voz (Pasillo) | `ai/voice.py` | `voice_pasillo.log` | `47825` | Detecta voz humana con PANNs en CPU, guarda audio, foto y texto en `events/voice/` y avisa por Telegram si `VOICE_ALERTS=1`. Transcribe con `ai/voice_transcribe.py` en un venv aparte (`%LOCALAPPDATA%\greeniac-voz`). |
 | Latido a la Pi (watchdog) | `ai/heartbeat.py` | `heartbeat.log` | `47819` | Envía periódicamente un `POST` JSON a la Pi con la antigüedad (`mtime`) de los archivos de log configurados para detectar caídas de la PC o procesos congelados (`ai/heartbeat.py`). |
 
 *(Nota: la bandeja usa el candado `47810` en `ai/tray.py` y el panel visual usa el `47809` en `ai/panel.py`.)*
@@ -126,6 +127,17 @@ Los servicios leen su configuración desde `ai/.env` (plantilla en `ai/.env.exam
 | `GLASS_CONFIRM` | Ventanas consecutivas para confirmar vidrio roto (defecto `1`, `ai/bark.py`). |
 | `GLASS_COOLDOWN` | Segundos mínimos entre registros de vidrio roto (defecto `15`, `ai/bark.py`). |
 | `GLASS_ALERT_COOLDOWN` | Segundos mínimos entre alertas de vidrio roto en Telegram (defecto `60`, `ai/bark.py`). |
+
+### Detector de voz (`ai/voice.py`, `ai/voice_transcribe.py`)
+
+| Variable | Propósito |
+| --- | --- |
+| `VOICE_CAMERA` | Cámara que se escucha (defecto `pasillo`). |
+| `VOICE_ALERTS` | `1` avisa por Telegram; `0` (defecto) solo registra. |
+| `VOICE_CONF` | Puntaje mínimo de voz por ventana (defecto `0.35`). |
+| `VOICE_MIN_DB` | Volumen mínimo en dBFS (defecto `-55`). |
+| `VOICE_ALERT_COOLDOWN` | Segundos mínimos entre avisos (defecto `60`). |
+| `VOICE_MODEL` | Modelo de Whisper (defecto `small`). |
 
 ### Reconocimiento facial y backfill (`ai/faces.py`, `ai/detect.py`, `ai/enroll_faces.py`, `ai/backfill_embeddings.py`, `ai/.env.example`)
 
