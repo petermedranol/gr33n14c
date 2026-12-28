@@ -194,6 +194,15 @@ Los servicios leen su configuración desde `ai/.env` (plantilla en `ai/.env.exam
 | `HEARTBEAT_INTERVAL` | Intervalo en segundos entre envíos de latido (defecto `60`, `ai/heartbeat.py`). |
 | `HEARTBEAT_LOGS` | Archivos de log (relativos a `ai/`, separados por espacio o coma) que se vigilan; a la Pi se reporta la mayor antigüedad entre el log y la última imagen de la cámara (defecto: los cinco detectores, `ai/heartbeat.py`). |
 
+### Salud de la PC (`ai/pc_health.py`)
+
+No es un servicio de la bandeja: lo ejecuta la tarea programada de Windows **Greeniac Salud PC** (cada hora en punto y 2 minutos después de iniciar sesión) con `ai/.venv/Scripts/pythonw.exe`. La tarea no se crea sola; en una PC nueva hay que registrarla en el Programador de tareas.
+
+- Avisa por Telegram (`TELEGRAM_TOKEN` y `TELEGRAM_CHAT_ID`) de reinicios inesperados y errores WHEA del registro System.
+- Envía un resumen diario a las 7:00, o en cuanto la PC esté encendida después de esa hora: último reinicio, temperaturas de GPU y SSD, uso y disco. No incluye la temperatura del CPU, que requiere administrador.
+- Guarda su estado y su log en `%LOCALAPPDATA%\greeniac-salud`.
+- Para probarlo sin enviar nada: `python pc_health.py --dry-run --resumen`.
+
 ### Credenciales XMeye (`ai/xmeye/_credentials.py`, plantilla `ai/xmeye/_credentials.example.py`)
 
 | Variable | Propósito |
