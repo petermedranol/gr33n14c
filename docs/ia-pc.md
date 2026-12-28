@@ -136,7 +136,11 @@ Los servicios leen su configuración desde `ai/.env` (plantilla en `ai/.env.exam
 | `VOICE_ALERTS` | `1` avisa por Telegram; `0` (defecto) solo registra. |
 | `VOICE_CONF` | Puntaje mínimo de voz por ventana (defecto `0.35`). |
 | `VOICE_MIN_DB` | Volumen mínimo en dBFS (defecto `-55`). |
+| `VOICE_SHORT_MIN_DB` | Volumen que debe alcanzar un sonido breve para avisar (defecto `-38`); las burbujas de la pecera rondan `-42`. Lo que no llega se guarda sin aviso. |
+| `VOICE_CLEAR_RUN` | Ventanas seguidas que cuentan como voz sostenida; avisa aunque sea débil (defecto `3`). |
+| `VOICE_CONNECT_GRACE` | Segundos sin avisar tras conectar con la cámara, que anuncia su WiFi en voz alta (defecto `20`). |
 | `VOICE_ALERT_COOLDOWN` | Segundos mínimos entre avisos (defecto `60`). |
+| `VOICE_CLEAR_COOLDOWN` | Lo mismo para una voz sostenida (defecto `30`). |
 | `VOICE_MODEL` | Modelo de Whisper (defecto `small`). |
 
 ### Reconocimiento facial y backfill (`ai/faces.py`, `ai/detect.py`, `ai/enroll_faces.py`, `ai/backfill_embeddings.py`, `ai/.env.example`)

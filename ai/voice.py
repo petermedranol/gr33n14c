@@ -41,6 +41,10 @@ VOICE_CONFIRM = int(os.getenv("VOICE_CONFIRM", "2"))     # consecutive windows (
 VOICE_MIN_DB = float(os.getenv("VOICE_MIN_DB", "-55"))   # ignore anything fainter
 NOISE_CONF = float(os.getenv("VOICE_NOISE_CONF", "0.30"))
 ALERT_COOLDOWN = int(os.getenv("VOICE_ALERT_COOLDOWN", "60"))
+CLEAR_COOLDOWN = int(os.getenv("VOICE_CLEAR_COOLDOWN", "30"))  # pause after a sustained voice
+CLEAR_RUN = int(os.getenv("VOICE_CLEAR_RUN", "3"))       # windows in a row = sustained voice
+SHORT_MIN_DB = float(os.getenv("VOICE_SHORT_MIN_DB", "-38"))  # a brief sound must be this loud
+CONNECT_GRACE = int(os.getenv("VOICE_CONNECT_GRACE", "20"))   # s; camera's own spoken prompts
 FREEZE_TIMEOUT = 45
 VENV_PY = pathlib.Path(os.getenv("VOICE_PYTHON") or pathlib.Path(
     os.getenv("LOCALAPPDATA", "")) / "greeniac-voz" / "venv" / "Scripts" / "python.exe")
@@ -76,6 +80,21 @@ class VoiceGate:
     def feed(self, voice: float, dog: float, level: float) -> bool:
         self.streak = self.streak + 1 if self.is_voice(voice, dog, level) else 0
         return self.streak >= self.confirm
+
+
+def alert_reason(run: int, level: float, since_connect: float, since_alert: float) -> str:
+    """"" when the event deserves a Telegram alert, otherwise why it stays silent.
+
+    A fish-tank bubble is one brief, faint blip (2 windows, about -42 dB); a person talks
+    for longer or louder. The camera announces its WiFi connection when it boots.
+    """
+    if since_connect < CONNECT_GRACE:
+        return "cámara recién conectada"
+    if run < CLEAR_RUN and level < SHORT_MIN_DB:
+        return "corto y débil"
+    if since_alert < (CLEAR_COOLDOWN if run >= CLEAR_RUN else ALERT_COOLDOWN):
+        return "pausa entre avisos"
+    return ""
 
 
 class Classifier:
@@ -140,7 +159,8 @@ _last_alert = 0.0
 _event_lock = threading.Lock()  # one transcription at a time
 
 
-def finish_event(pcm: bytes, started: datetime.datetime, score: float) -> None:
+def finish_event(pcm: bytes, started: datetime.datetime, score: float, run: int,
+                 level: float, since_connect: float) -> None:
     """Save, transcribe, log and (if enabled) send one voice event."""
     global _last_alert
     with _event_lock:
@@ -157,14 +177,16 @@ def finish_event(pcm: bytes, started: datetime.datetime, score: float) -> None:
             jpg = wav.with_suffix(".jpg")
             shutil.copyfile(preview, jpg)
         text = transcribe(wav)
-        level = peak_db(pcm)
         with open(VOICE_DIR / "voice.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"camera": CAMERA, "ts": ts, "score": round(score, 3),
-                                 "db": round(level, 1), "text": text}, ensure_ascii=False) + "\n")
-        send = (ALERTS and TG_TOKEN and TG_CHAT and st.should_alert()
-                and time.time() - _last_alert >= ALERT_COOLDOWN)
+                                 "db": round(level, 1), "run": run,
+                                 "text": text}, ensure_ascii=False) + "\n")
+        why = alert_reason(run, level, since_connect, time.time() - _last_alert)
+        if not (ALERTS and TG_TOKEN and TG_CHAT and st.should_alert()):
+            why = "avisos apagados"
+        send = not why
         log(f"VOZ {CAMERA} {ts} — score {score:.2f} · {level:.0f} dB · "
-            f"{'ALERTA' if send else 'silencioso'}")
+            f"{run} seguidas · {'ALERTA' if send else f'silencioso ({why})'}")
         if send:
             _last_alert = time.time()
             heard = f"«{text}»" if text else "No se entendió; escucha el audio."
@@ -186,11 +208,13 @@ def kill_tree(proc: subprocess.Popen) -> None:
 
 
 def listen(read, classify, on_event, on_audio=lambda: None) -> None:
-    """Process audio from ``read(n)`` until it ends; calls on_event(pcm, started, score)."""
+    """Process audio from ``read(n)`` until it ends; calls on_event(pcm, started, score, run,
+    level, since_connect): longest voice run, its loudest level, seconds since connecting."""
     gate = VoiceGate(VOICE_CONF, VOICE_CONFIRM, VOICE_MIN_DB)
     ring: collections.deque[bytes] = collections.deque(maxlen=PRE_SECONDS + VOICE_CONFIRM)
     event: list[bytes] = []
     started, best, quiet = datetime.datetime.now(), 0.0, 0
+    run, loud, streak_db, heard, begun = 0, -120.0, -120.0, 0, 0
     beat, top_voice, top_db, last_noise = time.time(), 0.0, -120.0, 0.0
     while True:
         sec = b""
@@ -198,10 +222,11 @@ def listen(read, classify, on_event, on_audio=lambda: None) -> None:
             part = read(SEC_BYTES - len(sec))
             if not part:
                 if event:
-                    on_event(b"".join(event), started, best)
+                    on_event(b"".join(event), started, best, run, loud, begun)
                 return
             sec += part
         on_audio()
+        heard += 1
         ring.append(sec)
         if len(ring) < 2:
             continue
@@ -209,16 +234,22 @@ def listen(read, classify, on_event, on_audio=lambda: None) -> None:
         voice, dog, noise, noise_name = classify(window)
         level = peak_db(window)
         top_voice, top_db = max(top_voice, voice), max(top_db, level)
+        before = gate.streak
         confirmed = gate.feed(voice, dog, level)
+        if gate.streak:
+            streak_db = max(streak_db, level) if before else level
         if event:
             event.append(sec)
-            best = max(best, voice)
+            best, run = max(best, voice), max(run, gate.streak)
+            if gate.streak:
+                loud = max(loud, level)
             quiet = 0 if gate.is_voice(voice, dog, level) else quiet + 1
             if quiet >= QUIET_SECONDS or len(event) >= MAX_SECONDS:
-                on_event(b"".join(event), started, best)
+                on_event(b"".join(event), started, best, run, loud, begun)
                 event = []
         elif confirmed:
             event, started, best, quiet = list(ring), datetime.datetime.now(), voice, 0
+            run, loud, begun = gate.streak, streak_db, heard - gate.streak
         elif noise >= NOISE_CONF and noise > dog and time.time() - last_noise >= 10:
             last_noise = time.time()
             log(f"ruido {CAMERA} — {noise_name} {noise:.2f} · {level:.0f} dB")

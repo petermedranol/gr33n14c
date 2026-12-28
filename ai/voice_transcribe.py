@@ -38,9 +38,13 @@ def load(path: str) -> np.ndarray:
 def main() -> None:
     model = WhisperModel(os.getenv("VOICE_MODEL", "small"), device="cpu", compute_type="int8",
                          cpu_threads=6, download_root=str(MODELS))
-    segments, _ = model.transcribe(load(sys.argv[1]), language="es", beam_size=3, vad_filter=True,
-                                   condition_on_previous_text=False)
-    text = " ".join(s.text.strip() for s in segments if reliable(s))
+    audio, text = load(sys.argv[1]), ""
+    for vad in (True, False):  # the voice filter discards shouts mixed with barks
+        segments, _ = model.transcribe(audio, language="es", beam_size=3, vad_filter=vad,
+                                       condition_on_previous_text=False)
+        text = " ".join(s.text.strip() for s in segments if reliable(s))
+        if text:
+            break
     sys.stdout.buffer.write(json.dumps({"text": text}, ensure_ascii=False).encode("utf-8"))
 
 
