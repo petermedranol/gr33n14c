@@ -15,7 +15,8 @@ import { UserAvatarComponent } from '../../../../shared/components/user-avatar/u
   standalone: true,
   imports: [RouterOutlet, RouterLink, RouterLinkActive, CommonModule, UserAvatarComponent, LucideAngularModule],
   templateUrl: './shell.component.html',
-  styleUrl: './shell.component.scss'
+  styleUrl: './shell.component.scss',
+  host: { '(document:keydown.escape)': 'closeActions()' }
 })
 export class ShellComponent {
   authService = inject(AuthService);
@@ -30,6 +31,9 @@ export class ShellComponent {
   /** Active flyout item id (hover) for collapsed mode */
   activeFlyout = signal<number | null>(null);
 
+  /** Mobile dropdown with the current module's actions */
+  actionsOpen = signal(false);
+
   constructor() {
     this.sidebar.init();
     this.expandedItems.set(new Set(this.settings.get<number[]>('expandedMenus', [])));
@@ -38,6 +42,7 @@ export class ShellComponent {
     this.router.events.pipe(
       filter(e => e instanceof NavigationEnd)
     ).subscribe(e => {
+      this.closeActions();
       const url = (e as NavigationEnd).urlAfterRedirects;
       if (url.startsWith('/app/')) {
         this.settings.set('lastRoute', url);
@@ -68,6 +73,14 @@ export class ShellComponent {
     } else {
       this.sidebar.toggleCollapse();
     }
+  }
+
+  toggleActions(): void {
+    this.actionsOpen.update(open => !open);
+  }
+
+  closeActions(): void {
+    this.actionsOpen.set(false);
   }
 
   /** Round toggle button inside the sidebar */

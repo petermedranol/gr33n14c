@@ -209,11 +209,6 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   // ─── Lifecycle ────────────────────────────────────────────────────────────
 
   ngOnInit(): void {
-    this.header.set({
-      title: 'Cámaras en vivo',
-      subtitle: 'Monitoreo en tiempo real · Pecera y Garage',
-      icon: 'camera',
-    });
     // Restore the last active tab so a refresh keeps you where you were.
     this.activate(this.settings.get<CameraId>('cameraTab', 'muro'));
   }
@@ -242,6 +237,12 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
     this.clearInterval();
     this.detachHls();  // stop any running Garage live by default
     this.activeCamera.set(id);
+    // On mobile the tabs are hidden in a menu, so the top bar says which one is open.
+    this.header.set({
+      title: 'Cámaras en vivo',
+      subtitle: this.tabs.find(tab => tab.id === id)?.label,
+      icon: 'camera',
+    });
     this.imgError.set(null);
 
     if (id === 'muro') {

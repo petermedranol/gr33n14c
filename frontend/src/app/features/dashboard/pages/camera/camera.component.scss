@@ -51,6 +51,19 @@
   }
 }
 
+// Tabs shown in the top bar.
+.header-tab {
+  flex-shrink: 0;
+  white-space: nowrap;
+
+  // Inside its mobile dropdown: finger-sized rows.
+  @media (max-width: 1023px) {
+    min-height: 44px;
+    padding: 0.5rem 0.9rem;
+    gap: 0.7rem;
+  }
+}
+
 // ─── Live feed container ────────────────────────────────────────────────────
 
 .camera-container {

@@ -4,7 +4,7 @@
   <ng-template #headerActions>
     @for (tab of tabs; track tab.id) {
       <button
-        class="tab-btn"
+        class="tab-btn header-tab"
         [class.active]="activeCamera() === tab.id"
         (click)="selectCamera(tab.id)"
       >

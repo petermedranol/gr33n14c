@@ -180,7 +180,11 @@
 
     <!-- Botones de acción del módulo -->
     @if (header.actions()) {
-      <div class="topbar-actions">
+      @if (actionsOpen()) {
+        <div class="actions-backdrop" (click)="closeActions()"></div>
+      }
+      <!-- Desktop: inline row. Mobile: dropdown opened by .actions-toggle; picking one closes it. -->
+      <div class="topbar-actions" id="topbar-actions" [class.open]="actionsOpen()" (click)="closeActions()">
         <ng-container [ngTemplateOutlet]="header.actions()!" />
       </div>
     }
@@ -189,6 +193,18 @@
       @if (user) {
         <app-user-avatar [userId]="user.id" [name]="user.name" [size]="32" />
         <span class="user-name">{{ user.name }}</span>
+      }
+      @if (header.actions()) {
+        <button
+          class="actions-toggle"
+          [class.open]="actionsOpen()"
+          (click)="toggleActions()"
+          aria-label="Opciones de esta pantalla"
+          aria-controls="topbar-actions"
+          [attr.aria-expanded]="actionsOpen()"
+        >
+          <span class="hamburger"></span>
+        </button>
       }
     </div>
   </header>

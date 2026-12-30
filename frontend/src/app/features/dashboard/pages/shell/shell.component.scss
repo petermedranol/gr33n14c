@@ -428,6 +428,62 @@ $g-green-toggle: #4e9e2e;   // darker for toggle button bg
   gap: 0.4rem;
   margin-left: 1rem;
   overflow-x: auto;
+
+  // Mobile: the row doesn't fit, so it becomes a dropdown under the right-hand button.
+  @media (max-width: 1023px) {
+    display: none;
+
+    &.open {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      position: fixed;
+      top: calc(#{$topbar-height} + 6px);
+      right: 8px;
+      width: min(260px, calc(100vw - 16px));
+      max-height: calc(100vh - #{$topbar-height} - 20px);
+      max-height: calc(100dvh - #{$topbar-height} - 20px);
+      margin: 0;
+      padding: 8px;
+      overflow: hidden auto;
+      background: var(--g-surface);
+      border: 1px solid var(--g-surface-2);
+      border-radius: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    }
+  }
+}
+
+.actions-backdrop {
+  position: fixed;
+  inset: $topbar-height 0 0;
+  background: rgba(0, 0, 0, 0.45);
+
+  @media (min-width: 1024px) {
+    display: none;
+  }
+}
+
+.actions-toggle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  background: var(--g-surface-2);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--g-text);
+  cursor: pointer;
+
+  &.open {
+    border-color: var(--g-accent);
+    color: var(--g-accent);
+  }
+
+  @media (max-width: 1023px) {
+    display: flex;
+  }
 }
 
 .topbar-right {
@@ -435,6 +491,11 @@ $g-green-toggle: #4e9e2e;   // darker for toggle button bg
   display: flex;
   align-items: center;
   gap: 1rem;
+  flex-shrink: 0;
+
+  @media (max-width: 1023px) {
+    gap: 0.6rem;
+  }
 }
 
 .user-name {
@@ -444,6 +505,10 @@ $g-green-toggle: #4e9e2e;   // darker for toggle button bg
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+
+  @media (max-width: 600px) {
+    display: none; // the avatar is enough
+  }
 }
 
 .btn-logout {
